@@ -2,9 +2,10 @@ name: Gigi CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, juno ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   test:
@@ -32,12 +33,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y portaudio19-dev libasound2-dev ffmpeg libgl1-mesa-glx
+          sudo apt-get install -y portaudio19-dev libasound2-dev ffmpeg libgl1 espeak-ng
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip setuptools wheel
           pip install -e .
+          pip install phonemizer
 
       - name: Run Core Test Suite
         env:
@@ -46,3 +48,4 @@ jobs:
           python -m unittest tests/test_bluetooth_compatibility.py
           python -m unittest tests/test_activity_logic.py
           python -m unittest tests/test_local_subsystems.py
+          python -m unittest tests/test_juno.py

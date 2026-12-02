@@ -6,7 +6,12 @@ name: Deploy Juno Console
 
 on:
   push:
-    branches: [juno, main]
+    branches: [main]
+    paths:
+      - "juno-app/**"
+      - ".github/workflows/juno-pages.yml"
+  pull_request:
+    branches: [main]
     paths:
       - "juno-app/**"
       - ".github/workflows/juno-pages.yml"
@@ -39,11 +44,14 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx jest --ci --forceExit
       - run: npx vite build
-      - uses: actions/upload-pages-artifact@v3
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
         with:
           path: juno-app/dist
 
+  # Only main may publish (GitHub Pages environment rule). Pull requests just build and test.
   deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     environment:
