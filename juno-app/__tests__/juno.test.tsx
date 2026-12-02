@@ -226,3 +226,107 @@ describe('Juno views', () => {
     });
   });
 });
+
+describe('Gesture Studio', () => {
+  const { GestureStudioView, poseAt } = require('../src/components/Juno/GestureStudioView');
+
+  const defs = {
+    juno_point: [
+      { time: 0.8, motors: { right_shoulder: 0.4, neck: -0.5 } },
+      { time: 2.3, motors: { right_shoulder: 0.4 } },
+      { time: 3.0, motors: { right_shoulder: 0, neck: 0 } },
+    ],
+  };
+
+  function readyStore() {
+    const s = renderStore();
+    act(() => s.get().observeDaemon({ status: 'starting', name: 'juno.py' }));
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'ready' }));
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'gestures', defs, defaults: defs }));
+    return s;
+  }
+
+  const press = (tree: ReactTestRenderer.ReactTestRenderer, label: string) => {
+    const n = tree.root.findAll((x) => x.props.accessibilityLabel === label && typeof x.props.onPress === 'function');
+    expect(n.length).toBeGreaterThan(0);
+    act(() => n[0].props.onPress());
+  };
+
+  test('poseAt carries earlier values forward (sparse keyframes)', () => {
+    expect(poseAt(defs.juno_point, 1)).toEqual({ right_shoulder: 0.4, neck: -0.5 });
+    expect(poseAt(defs.juno_point, 2)).toEqual({ right_shoulder: 0, neck: 0 });
+  });
+
+  test('store keeps gestures, test photos and errors from the robot', () => {
+    const s = readyStore();
+    expect(s.get().gestures).toEqual(defs);
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'test_photo', jpeg_b64: 'abc' }));
+    expect(s.get().testPhotoB64).toBe('abc');
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'error', message: 'unknown motor: tail' }));
+    expect(s.get().lastError).toBe('unknown motor: tail');
+  });
+
+  test('editing a motor moves the robot live (after a short delay) and Save sends the gesture', () => {
+    jest.useFakeTimers();
+    const s = readyStore();
+    const send = jest.fn();
+    let tree: ReactTestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = ReactTestRenderer.create(<GestureStudioView juno={s.get()} connectionStatus="connected" sendJsonCommand={send} />);
+    });
+    press(tree!, 'Right shoulder plus 0.1');
+    press(tree!, 'Right shoulder plus 0.1'); // two quick clicks -> one move
+    expect(send).not.toHaveBeenCalled();
+    act(() => {
+      jest.advanceTimersByTime(300);
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenLastCalledWith({ command: 'juno', action: 'pose', motors: { right_shoulder: 0.6, neck: -0.5 } });
+
+    const saveBtn = tree!.root.findAll((x) => x.props.accessibilityRole === 'button' && typeof x.props.onPress === 'function' &&
+      x.findAll((c) => c.props.children === 'Save to robot').length > 0);
+    act(() => saveBtn[0].props.onPress());
+    const saved = send.mock.calls.find((c) => c[0].action === 'save_gesture')[0];
+    expect(saved.name).toBe('juno_point');
+    expect(saved.frames[0].motors.right_shoulder).toBe(0.6);
+    expect(saved.frames).toHaveLength(3);
+    jest.useRealTimers();
+  });
+
+  test('nothing is sent until Juno is ready', () => {
+    const s = renderStore();
+    const send = jest.fn();
+    act(() => {
+      ReactTestRenderer.create(<GestureStudioView juno={s.get()} connectionStatus="connected" sendJsonCommand={send} />);
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('Operator face and camera', () => {
+  test('face buttons are pup, cat, bear; test photo and ask-face send commands', () => {
+    const s = renderStore();
+    act(() => s.get().observeDaemon({ status: 'starting', name: 'juno.py' }));
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'ready' }));
+    const send = jest.fn();
+    let tree: ReactTestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = ReactTestRenderer.create(
+        <JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />
+      );
+    });
+    const labels = tree!.root.findAll((n) => typeof n.props.accessibilityLabel === 'string').map((n) => n.props.accessibilityLabel);
+    expect(labels).toEqual(expect.arrayContaining(['Pup', 'Cat', 'Bear']));
+    expect(labels).not.toContain('Pebble');
+    const tap = (label: string) => {
+      const n = tree!.root.findAll((x) => x.props.accessibilityLabel === label && typeof x.props.onPress === 'function');
+      act(() => n[0].props.onPress());
+    };
+    tap('Take a test photo');
+    tap('Ask the child to pick a face');
+    tap('Cat');
+    const actions = send.mock.calls.map((c) => c[0].action);
+    expect(actions).toEqual(['test_photo', 'ask_face', 'set']);
+    expect(send.mock.calls[2][0].face).toBe('cat');
+  });
+});

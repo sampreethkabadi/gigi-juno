@@ -64,9 +64,13 @@ class FakeRobot:
     def show_text(self, text):
         self.screen.append(text)
 
-    def take_photo(self):
+    def take_photo(self, save=True):
         self.photos += 1
+        self.saved_photos = getattr(self, "saved_photos", 0) + (1 if save else 0)
         return "ZmFrZQ=="
+
+    def set_face(self, face):
+        self.faces = getattr(self, "faces", []) + [face]
 
     def idle(self, seconds):
         self.clock.now += seconds
@@ -311,6 +315,100 @@ class TestLoopAndSchedule(unittest.TestCase):
             brain.handle_command({"action": "stop"})
 
 
+class TestGestureEditor(unittest.TestCase):
+    def setUp(self):
+        self._saved = json.loads(json.dumps(juno.JUNO_GESTURE_DEFS))
+
+    def tearDown(self):
+        juno.JUNO_GESTURE_DEFS.clear()
+        juno.JUNO_GESTURE_DEFS.update(self._saved)
+
+    def test_clean_frames_clamps_and_validates(self):
+        out = juno.clean_frames([{"time": 0.5, "motors": {"neck": 3, "torso": -2}}, {"time": 1.0, "motors": {}}])
+        self.assertEqual(out[0]["motors"], {"neck": 1.0, "torso": -1.0})
+        for bad in ([], [{"time": 0}], [{"time": 1}, {"time": 0.5}], [{"time": 1, "motors": {"tail": 0.2}}],
+                    [{"time": 99}], "x", [{"time": t / 10} for t in range(1, 40)]):
+            with self.assertRaises(ValueError, msg=str(bad)[:40]):
+                juno.clean_frames(bad)
+
+    def test_pose_and_play_send_keyframes_to_robot(self):
+        brain, robot, *_ = make()
+        brain.handle_command({"action": "pose", "motors": {"right_shoulder": 0.5, "neck": -0.3}})
+        self.assertEqual(robot.gestures[-1], [{"time": 0.6, "motors": {"right_shoulder": 0.5, "neck": -0.3}}])
+        frames = [{"time": 0.8, "motors": {"right_shoulder": 0.4}}, {"time": 1.6, "motors": {"right_shoulder": 0.0}}]
+        brain.handle_command({"action": "play_frames", "frames": frames})
+        self.assertEqual(robot.gestures[-1], frames)
+
+    def test_bad_pose_reports_error_and_does_not_move(self):
+        brain, robot, _, events, _ = make()
+        brain.handle_command({"action": "pose", "motors": {"tail": 1}})
+        self.assertEqual(robot.gestures, [])
+        self.assertEqual(events[-1]["type"], "error")
+
+    def test_save_persists_and_reloads_and_resets(self):
+        with tempfile.TemporaryDirectory() as d:
+            brain, _, _, events, _ = make(store_dir=d)
+            new = [{"time": 1.0, "motors": {"right_shoulder": 0.55, "neck": -0.6}}]
+            brain.handle_command({"action": "save_gesture", "name": "juno_point", "frames": new})
+            self.assertEqual(juno.JUNO_GESTURE_DEFS["juno_point"], new)
+            saved = json.loads((Path(d) / "gestures.json").read_text())
+            self.assertEqual(list(saved), ["juno_point"])  # only changed gestures are stored
+            self.assertEqual(events[-1]["type"], "gestures")
+            # simulate a restart
+            juno.JUNO_GESTURE_DEFS["juno_point"] = juno.DEFAULT_GESTURE_DEFS["juno_point"]
+            juno.load_gesture_overrides(Path(d))
+            self.assertEqual(juno.JUNO_GESTURE_DEFS["juno_point"], new)
+            brain.handle_command({"action": "reset_gesture", "name": "juno_point"})
+            self.assertEqual(juno.JUNO_GESTURE_DEFS["juno_point"], juno.DEFAULT_GESTURE_DEFS["juno_point"])
+            self.assertEqual(json.loads((Path(d) / "gestures.json").read_text()), {})
+
+    def test_unknown_gesture_name_rejected(self):
+        brain, _, _, events, _ = make()
+        brain.handle_command({"action": "save_gesture", "name": "dance", "frames": [{"time": 1, "motors": {}}]})
+        self.assertEqual(events[-1]["type"], "error")
+
+    def test_corrupt_gestures_file_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "gestures.json").write_text('{"juno_point": [{"time": -5}]}')
+            juno.load_gesture_overrides(Path(d))
+            self.assertEqual(juno.JUNO_GESTURE_DEFS["juno_point"], juno.DEFAULT_GESTURE_DEFS["juno_point"])
+
+    def test_get_gestures(self):
+        brain, _, _, events, _ = make()
+        brain.handle_command({"action": "get_gestures"})
+        self.assertEqual(set(events[-1]["defs"]), set(juno.JUNO_GESTURE_DEFS))
+
+
+class TestFaceAndCamera(unittest.TestCase):
+    def test_child_picks_face_by_voice(self):
+        brain, robot, store, events, _ = make(["I want the cat"])
+        brain.handle_command({"action": "ask_face"})
+        self.assertEqual(robot.faces, ["cat"])
+        self.assertEqual(store.config["face"], "cat")
+        self.assertIn(juno.LINES["face_cat"], robot.said)
+
+    def test_no_answer_keeps_face(self):
+        brain, robot, store, _, _ = make([])
+        brain.handle_command({"action": "ask_face"})
+        self.assertFalse(getattr(robot, "faces", []))
+        self.assertIn(juno.LINES["face_none"], robot.said)
+
+    def test_operator_sets_face(self):
+        brain, robot, store, events, _ = make()
+        brain.handle_command({"action": "set", "face": "bear"})
+        self.assertEqual(robot.faces, ["bear"])
+        brain.handle_command({"action": "set", "face": "bear"})  # same face: no reload
+        self.assertEqual(robot.faces, ["bear"])
+        brain.handle_command({"action": "set", "face": "dragon"})
+        self.assertEqual(robot.faces, ["bear"])
+
+    def test_test_photo_is_not_saved(self):
+        brain, robot, _, events, _ = make()
+        brain.handle_command({"action": "test_photo"})
+        self.assertEqual(events[-1]["type"], "test_photo")
+        self.assertEqual(robot.saved_photos, 0)
+
+
 class TestClock(unittest.TestCase):
     def test_console_time_fixes_robot_clock(self):
         # Robot clock is 48 days behind; the console's time must win for dates and log times.
@@ -334,6 +432,44 @@ class TestClock(unittest.TestCase):
         commands.put({"action": "start_dose"})
         brain.run_forever(max_doses=1)
         self.assertEqual(events[0], {"type": "ready"})
+
+
+class TestFaces(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("faces", ROOT / "src/gigi/activities/juno/common/faces.py")
+        cls.faces = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.faces)
+
+    def test_only_eyes_and_mouth_change(self):
+        import numpy as np
+        f, H = self.faces, 720
+        e, n, m = (0, int(H * .41)), (int(H * .41), int(H * .65)), (int(H * .65), H)
+        for animal in f.ANIMALS:
+            F = {i: np.asarray(f.draw_frame(animal, i)) for i in range(1, 16)}
+            for i in range(2, 16):
+                self.assertTrue(np.array_equal(F[i][n[0]:n[1]], F[1][n[0]:n[1]]), (animal, i, "nose"))
+                if i not in f.MOUTH:
+                    self.assertTrue(np.array_equal(F[i][m[0]:m[1]], F[1][m[0]:m[1]]), (animal, i, "mouth"))
+                if i not in f.BLINK and i not in f.LOOK:
+                    self.assertTrue(np.array_equal(F[i][e[0]:e[1]], F[1][e[0]:e[1]]), (animal, i, "eyes"))
+            self.assertFalse(np.array_equal(F[4][e[0]:e[1]], F[1][e[0]:e[1]]), "blink must close eyes")
+            for talk in (2, 3, 4):
+                self.assertFalse(np.array_equal(F[talk][m[0]:m[1]], F[1][m[0]:m[1]]), "mouth must move")
+
+    def test_files_and_character_entries(self):
+        f = self.faces
+        with tempfile.TemporaryDirectory() as d:
+            written = f.ensure_faces(Path(d))
+            self.assertEqual(len(written), 45)
+            self.assertTrue((Path(d) / "juno_cat face.015.png").exists())
+            self.assertEqual(f.ensure_faces(Path(d)), [])  # already there: nothing redrawn
+        table = f.register_characters({})
+        self.assertEqual(sorted(table), ["juno_bear", "juno_cat", "juno_pup"])
+        seq = dict(table["juno_pup"]["part_sequence"]["Eyes"])
+        for needed in ("idle", "blink", "look_left", "look_right", "look_up", "look_down"):
+            self.assertIn(needed, seq)  # Gigi randomly requests looks when face tracking is off
+        self.assertIn("talk", dict(table["juno_pup"]["part_sequence"]["Mouth"]))
 
 
 class TestControlChannel(unittest.TestCase):
