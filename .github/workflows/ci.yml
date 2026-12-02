@@ -33,7 +33,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y portaudio19-dev libasound2-dev ffmpeg libgl1 espeak-ng
+          sudo apt-get install -y portaudio19-dev libasound2-dev ffmpeg libgl1 espeak-ng pulseaudio
+
+      - name: Start a silent virtual audio device (CI has no sound card)
+        run: |
+          pulseaudio -D --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=ci_null
+          pactl info | head -5
 
       - name: Install Python dependencies
         run: |
