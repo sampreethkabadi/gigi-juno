@@ -41,8 +41,12 @@ describe('useJunoStore', () => {
     act(() => s.get().observeDaemon({ status: 'error', message: "Script 'juno' not found" }));
     expect(s.get().running).toBe(false);
     act(() => s.get().observeDaemon({ status: 'starting', name: 'juno.py', type: 'core' }));
-    expect(s.get().state).toBe('waiting_window');
+    expect(s.get().state).toBe('loading');
     expect(s.get().running).toBe(true);
+    expect(s.get().ready).toBe(false);
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'ready' }));
+    expect(s.get().state).toBe('waiting_window');
+    expect(s.get().ready).toBe(true);
   });
 
   test('marks Juno stopped when its process completes or is stopped', () => {
@@ -151,18 +155,30 @@ describe('Juno views', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  test('operator uses the calibration test command for gestures when Juno is not running', () => {
+  test('operator gestures go through the running Juno routine only', () => {
     const s = renderStore();
     const send = jest.fn();
-    let tree: ReactTestRenderer.ReactTestRenderer;
-    act(() => {
-      tree = ReactTestRenderer.create(
-        <JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />
-      );
-    });
-    const btn = tree!.root.find((n) => n.props.accessibilityLabel === 'Point' && typeof n.props.onPress === 'function');
-    act(() => btn.props.onPress());
-    expect(send).toHaveBeenCalledWith({ command: 'calib_test_gesture', gesture: 'juno_point' });
+    const mount = () => {
+      let tree: ReactTestRenderer.ReactTestRenderer;
+      act(() => {
+        tree = ReactTestRenderer.create(
+          <JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />
+        );
+      });
+      return tree!.root.findAll((n) => n.props.accessibilityLabel === 'Point' && typeof n.props.onPress === 'function');
+    };
+    // Not running yet: the Point button is disabled (no press handler)
+    expect(mount()).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
+
+    act(() => s.get().observeDaemon({ status: 'starting', name: 'juno.py' }));
+    expect(mount()).toHaveLength(0); // still loading
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'ready' }));
+    const after = mount();
+    expect(after.length).toBeGreaterThan(0);
+    act(() => after[0].props.onPress());
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ command: 'juno', action: 'gesture', name: 'juno_point' }));
+    expect(send.mock.calls[0][0].now).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
   });
 
   test('operator Start sends run juno', () => {
@@ -174,9 +190,31 @@ describe('Juno views', () => {
         <JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />
       );
     });
-    const btn = tree!.root.find((n) => n.props.accessibilityLabel === 'Start Juno' && typeof n.props.onPress === 'function');
+    const btn = tree!.root.find((n) => n.props.accessibilityLabel === '1. Start Juno' && typeof n.props.onPress === 'function');
     act(() => btn.props.onPress());
     expect(send).toHaveBeenCalledWith({ command: 'run', name: 'juno' });
+  });
+
+  test('Start dose now appears only when Juno is ready, and sends the laptop time', () => {
+    const s = renderStore();
+    const send = jest.fn();
+    const find = () => {
+      let tree: ReactTestRenderer.ReactTestRenderer;
+      act(() => {
+        tree = ReactTestRenderer.create(
+          <JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />
+        );
+      });
+      return tree!.root.findAll((n) => n.props.accessibilityLabel === 'Start dose now' && typeof n.props.onPress === 'function');
+    };
+    act(() => s.get().observeDaemon({ status: 'starting', name: 'juno.py' }));
+    expect(find()).toHaveLength(0); // loading: not pressable yet
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'ready' }));
+    const btn = find();
+    expect(btn.length).toBeGreaterThan(0);
+    act(() => btn[0].props.onPress());
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ command: 'juno', action: 'start_dose', dose: 'morning' }));
+    expect(typeof send.mock.calls[0][0].now).toBe('string');
   });
 
   test('parent view and gesture test render', () => {

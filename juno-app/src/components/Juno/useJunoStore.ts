@@ -56,6 +56,7 @@ export interface JunoStore {
   dose: string;
   lastHeard: string | null;
   running: boolean;
+  ready: boolean;
   log: JunoLogEntry[];
   streak: number;
   mode: ConfirmMode;
@@ -110,6 +111,9 @@ export function useJunoStore(): JunoStore {
           setPhotoB64(null);
         }
         break;
+      case 'ready':
+        setState('waiting_window');
+        break;
       case 'heard':
         if (typeof msg.word === 'string') setLastHeard(msg.word);
         break;
@@ -155,7 +159,7 @@ export function useJunoStore(): JunoStore {
     const name = String(msg.name || '').toLowerCase();
     const isJuno = name.includes('juno');
     if (msg.status === 'starting' && isJuno) {
-      setState('waiting_window');
+      setState('loading');
     } else if (msg.event === 'completed' && isJuno) {
       setState('stopped');
     } else if (msg.status === 'stopped') {
@@ -188,6 +192,7 @@ export function useJunoStore(): JunoStore {
     dose,
     lastHeard,
     running: state !== 'idle' && state !== 'stopped',
+    ready: state === 'waiting_window' || state === 'done',
     log,
     streak,
     mode,

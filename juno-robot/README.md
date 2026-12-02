@@ -1,0 +1,44 @@
+# Installing Juno on Gigi (Bluetooth only)
+
+This installs Juno on the robot **without touching anything Bluetooth-related**. No git, no `Setup/`, no `/etc`, no service files, no pairing settings, and no calibration file.
+
+It changes exactly two things:
+
+1. Adds `src/gigi/activities/juno/`: the Juno routine and its 6 gestures (a new folder).
+2. Patches `src/gigi/core/daemon.py` with about 40 lines: the `juno` command and the event relay to the website.
+
+`install.sh --check` looks without changing anything. The installer backs up first and can undo.
+
+## Steps
+
+On the Mac, open the Bluetooth SSH tunnel (the professor's tool), then copy the bundle over it:
+
+```bash
+python tools/bt_ssh.py --name gigi-XXX          # leave running; tunnel on localhost:2222
+scp -P 2222 juno-robot.tar.gz orangepi@127.0.0.1:~
+ssh -p 2222 orangepi@127.0.0.1
+```
+
+On the robot:
+
+```bash
+tar xzf juno-robot.tar.gz
+bash ~/juno-robot/install.sh --check     # read-only; paste the output if anything says STOP
+bash ~/juno-robot/install.sh
+sudo reboot
+```
+
+After the reboot, reconnect the website over Bluetooth, then go to Juno Operator → Start Juno.
+
+Undo: `bash ~/juno-robot/install.sh --undo`, then `sudo reboot`.
+
+## If the professor runs his fleet updater on this robot again
+
+His updater rewrites `daemon.py` with his version, which removes the Juno bridge. The Juno folder survives because his updater only replaces his own files. Afterwards the website shows "Unknown command: juno". Run the installer again (check first) and reboot.
+
+## Build the bundle (laptop, from the repo root)
+
+```bash
+tar czf juno-robot.tar.gz juno-robot/install.sh juno-robot/daemon_juno.patch juno-robot/README.md \
+    -C src/gigi/activities juno/juno.py juno/__init__.py --transform 's,^juno/,juno-robot/juno/,'
+```
