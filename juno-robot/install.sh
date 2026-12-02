@@ -6,7 +6,8 @@
 #   bash ~/juno-robot/install.sh --undo      # put the backed-up daemon back
 #
 # What it changes (and nothing else):
-#   1. Adds   src/gigi/activities/juno/   (new folder: the Juno routine + gestures)
+#   1. Adds   src/gigi/activities/juno/   (new folder: the Juno routine, gestures, pup/cat/bear faces)
+#      (the faces are drawn into Assets/face/ the first time Juno starts)
 #   2. Patches src/gigi/core/daemon.py     (~40 lines: the "juno" command and event relay)
 #
 # What it NEVER touches: Setup/, /etc, Bluetooth settings or pairing, the systemd
@@ -97,9 +98,11 @@ fi
 
 mkdir -p "$JUNO_DIR"
 cp "$SRC_JUNO/juno.py" "$SRC_JUNO/__init__.py" "$JUNO_DIR/"
+mkdir -p "$JUNO_DIR/common"
+cp "$SRC_JUNO/common/faces.py" "$SRC_JUNO/common/__init__.py" "$JUNO_DIR/common/"
 ok "Copied Juno routine to $JUNO_DIR"
 
-if "$PY" -m py_compile "$DAEMON" "$JUNO_DIR/juno.py"; then
+if "$PY" -m py_compile "$DAEMON" "$JUNO_DIR/juno.py" "$JUNO_DIR/common/faces.py"; then
   ok "Python syntax check passed"
 else
   cp "$BK/daemon.py" "$DAEMON"

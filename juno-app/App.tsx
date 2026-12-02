@@ -64,6 +64,7 @@ import { ManagerView } from './src/components/Manager/ManagerView';
 import { JunoOperatorView } from './src/components/Juno/JunoOperatorView';
 import { JunoParentView } from './src/components/Juno/JunoParentView';
 import { GestureTestView } from './src/components/Juno/GestureTestView';
+import { GestureStudioView } from './src/components/Juno/GestureStudioView';
 import { useJunoStore } from './src/components/Juno/useJunoStore';
 
 // Conditional import for Bluetooth Classic (Mobile native only)
@@ -339,7 +340,7 @@ function AppContent({
   handleLogout,
 }: AppContentProps) {
   // Tab Navigation State
-  const [activeTab, setActiveTab] = useState<'console' | 'activities' | 'calibration' | 'planner' | 'interaction' | 'manager' | 'juno' | 'parent' | 'gesturetest'>('console');
+  const [activeTab, setActiveTab] = useState<'console' | 'activities' | 'calibration' | 'planner' | 'interaction' | 'manager' | 'juno' | 'parent' | 'gesturetest' | 'studio'>('console');
   const juno = useJunoStore();
   const isMobileBrowser =
     Platform.OS === 'web' &&
@@ -3031,6 +3032,19 @@ Conform strictly to JSON state machine specification:
             📝 Gesture Test
           </Text>
         </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.tabButton, activeTab === 'studio' && styles.tabButtonActive]}
+          onPress={() => setActiveTab('studio')}
+          activeOpacity={0.8}
+          accessibilityRole="tab"
+          focusable={true}
+          accessibilityLabel="Gesture studio tab"
+          accessibilityState={{ selected: activeTab === 'studio' }}
+        >
+          <Text style={[styles.tabButtonText, activeTab === 'studio' && styles.tabButtonTextActive]}>
+            🎛️ Gesture Studio
+          </Text>
+        </TouchableOpacity>
       </View>
 
       {/* Tab Views */}
@@ -3044,6 +3058,8 @@ Conform strictly to JSON state machine specification:
         />
       ) : activeTab === 'parent' ? (
         <JunoParentView juno={juno} connectionStatus={connectionStatus} sendJsonCommand={sendJsonCommand} />
+      ) : activeTab === 'studio' ? (
+        <GestureStudioView juno={juno} connectionStatus={connectionStatus} sendJsonCommand={sendJsonCommand} />
       ) : activeTab === 'gesturetest' ? (
         <GestureTestView connectionStatus={connectionStatus} sendJsonCommand={sendJsonCommand} junoRunning={juno.running} />
       ) : activeTab === 'console' ? (

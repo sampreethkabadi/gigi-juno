@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   ConfirmMode,
+  GestureDefs,
   JunoFace,
   JunoLogEntry,
   JunoState,
@@ -20,7 +21,7 @@ const DEFAULTS: Persisted = {
   log: [],
   streak: 0,
   mode: 'voice',
-  face: 'pebble',
+  face: 'pup',
   demoTiming: true,
 };
 
@@ -64,6 +65,11 @@ export interface JunoStore {
   demoTiming: boolean;
   alert: JunoAlert | null;
   photoB64: string | null;
+  testPhotoB64: string | null;
+  gestures: GestureDefs | null;
+  gestureDefaults: GestureDefs | null;
+  lastError: string | null;
+  lastSaved: string | null;
   handleEvent: (msg: any) => void;
   observeDaemon: (msg: any) => void;
   setLocalState: (s: JunoState) => void;
@@ -91,6 +97,11 @@ export function useJunoStore(): JunoStore {
   const [demoTiming, setDemoTiming] = useState(initial.demoTiming);
   const [alert, setAlert] = useState<JunoAlert | null>(null);
   const [photoB64, setPhotoB64] = useState<string | null>(null);
+  const [testPhotoB64, setTestPhotoB64] = useState<string | null>(null);
+  const [gestures, setGestures] = useState<GestureDefs | null>(null);
+  const [gestureDefaults, setGestureDefaults] = useState<GestureDefs | null>(null);
+  const [lastError, setLastError] = useState<string | null>(null);
+  const [lastSaved, setLastSaved] = useState<string | null>(null);
 
   useEffect(() => {
     savePersisted({ log, streak, mode, face, demoTiming });
@@ -142,9 +153,23 @@ export function useJunoStore(): JunoStore {
       case 'photo':
         if (typeof msg.jpeg_b64 === 'string') setPhotoB64(msg.jpeg_b64);
         break;
+      case 'test_photo':
+        if (typeof msg.jpeg_b64 === 'string') setTestPhotoB64(msg.jpeg_b64);
+        break;
+      case 'gestures':
+        if (msg.defs && typeof msg.defs === 'object') setGestures(msg.defs);
+        if (msg.defaults && typeof msg.defaults === 'object') setGestureDefaults(msg.defaults);
+        break;
+      case 'gesture_saved':
+        setLastSaved(String(msg.name || ''));
+        setLastError(null);
+        break;
+      case 'error':
+        setLastError(String(msg.message || 'Juno reported an error'));
+        break;
       case 'config':
         if (msg.mode === 'voice' || msg.mode === 'photo') setMode(msg.mode);
-        if (typeof msg.face === 'string') setFace(msg.face as JunoFace);
+        if (msg.face === 'pup' || msg.face === 'cat' || msg.face === 'bear') setFace(msg.face);
         if (typeof msg.demo_timing === 'boolean') setDemoTiming(msg.demo_timing);
         break;
       default:
@@ -200,6 +225,11 @@ export function useJunoStore(): JunoStore {
     demoTiming,
     alert,
     photoB64,
+    testPhotoB64,
+    gestures,
+    gestureDefaults,
+    lastError,
+    lastSaved,
     handleEvent,
     observeDaemon,
     setLocalState: setState,

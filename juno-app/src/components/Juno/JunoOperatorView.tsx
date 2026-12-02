@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Image, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { ConnectionStatus } from '../../types';
 import { JUNO_GESTURES, JUNO_LINES, JunoFace, NEXT_STEP, STATE_LABELS } from './junoProtocol';
 
@@ -96,6 +96,11 @@ export const JunoOperatorView: React.FC<Props> = ({
           <View style={[js.row, { marginTop: 10 }]}>
             <Btn label="Go to Connect" onPress={onGoToConnect} kind="primary" />
           </View>
+        </View>
+      )}
+      {juno.lastError && (
+        <View style={[js.banner, { backgroundColor: C.badSoft, borderColor: C.bad, marginTop: 14 }]}>
+          <Text style={js.body}>Juno: {juno.lastError}</Text>
         </View>
       )}
       {connected && isRobotCalibrated === false && (
@@ -206,7 +211,7 @@ export const JunoOperatorView: React.FC<Props> = ({
         <Text style={js.h2}>Settings</Text>
         <Text style={[js.note, { marginBottom: 8 }]}>Face</Text>
         <View style={[js.row, { marginBottom: 14 }]}>
-          {(['pebble', 'pup', 'cat', 'bear'] as JunoFace[]).map((f) => (
+          {(['pup', 'cat', 'bear'] as JunoFace[]).map((f) => (
             <Btn
               key={f}
               label={f[0].toUpperCase() + f.slice(1)}
@@ -217,6 +222,23 @@ export const JunoOperatorView: React.FC<Props> = ({
               }}
             />
           ))}
+        </View>
+        <View style={[js.row, { marginBottom: 14 }]}>
+          <Btn label="Ask the child to pick a face" onPress={() => junoCmd('ask_face')} disabled={!connected || !juno.ready} />
+          <Text style={js.note}>Juno asks "Pup, cat, or bear?" (Feature 4)</Text>
+        </View>
+        <Text style={[js.note, { marginBottom: 8 }]}>Camera (used only in photo mode)</Text>
+        <View style={[js.row, { marginBottom: 14, alignItems: 'flex-start' }]}>
+          <Btn label="Take a test photo" onPress={() => junoCmd('test_photo')} disabled={!connected || !juno.ready} />
+          {juno.testPhotoB64 ? (
+            <Image
+              source={{ uri: `data:image/jpeg;base64,${juno.testPhotoB64}` }}
+              style={{ width: 200, height: 150, borderRadius: 10, backgroundColor: C.soft }}
+              accessibilityLabel="Test photo from Juno's camera"
+            />
+          ) : (
+            <Text style={js.note}>Checks where the camera points. Test photos are never saved.</Text>
+          )}
         </View>
         <Text style={[js.note, { marginBottom: 8 }]}>Wait times</Text>
         <View style={js.row}>

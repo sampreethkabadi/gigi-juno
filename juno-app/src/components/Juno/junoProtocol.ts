@@ -42,7 +42,7 @@ export type JunoState =
   | 'stopped';
 
 export type ConfirmMode = 'voice' | 'photo';
-export type JunoFace = 'pebble' | 'pup' | 'cat' | 'bear';
+export type JunoFace = 'pup' | 'cat' | 'bear';
 export type DoseResult = 'confirmed' | 'not_confirmed';
 
 export interface JunoLogEntry {
@@ -53,6 +53,24 @@ export interface JunoLogEntry {
   mode: ConfirmMode | 'operator';
   prompts: number;
 }
+
+export type MotorName = 'neck' | 'torso' | 'right_shoulder' | 'left_shoulder' | 'right_elbow' | 'left_elbow';
+export interface Keyframe {
+  time: number; // seconds from the start of the gesture
+  motors: Partial<Record<MotorName, number>>; // -1..1; motors left out keep their previous value
+}
+export type GestureDefs = Record<string, Keyframe[]>;
+
+// Order and hints for the gesture editor. Directions follow Gigi's existing gestures;
+// check them on your robot (calibration can flip a direction).
+export const MOTORS: { name: MotorName; label: string; hint: string }[] = [
+  { name: 'neck', label: 'Neck', hint: '+ looks left, − looks right' },
+  { name: 'torso', label: 'Torso', hint: '+ turns left, − turns right' },
+  { name: 'right_shoulder', label: 'Right shoulder', hint: '+ raises the right arm' },
+  { name: 'right_elbow', label: 'Right elbow', hint: 'bends the right forearm' },
+  { name: 'left_shoulder', label: 'Left shoulder', hint: '− raises the left arm (mirrored)' },
+  { name: 'left_elbow', label: 'Left elbow', hint: 'bends the left forearm (mirrored)' },
+];
 
 export interface JunoGesture {
   name: string; // key in BASIC_GESTURES on the robot

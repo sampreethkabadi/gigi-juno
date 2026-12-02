@@ -70,8 +70,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "child_name": "",
 }
 
-# Placeholder mapping to Gigi's existing faces until the pup/cat/bear sprites land.
-FACE_TO_CHARACTER = {"pup": "fuzzy", "cat": "tutti", "bear": "gigi", "pebble": "gigi"}
+FACES = ("pup", "cat", "bear")  # drawn by common/faces.py as juno_pup / juno_cat / juno_bear
 
 LINES = {
     "greet_morning": "Good morning! It's medicine time.",
@@ -85,6 +84,11 @@ LINES = {
     "celebrate_n": "High five! That's {n} days in a row.",
     "celebrate_same_day": "High five! Great job.",
     "photo": "Hold still for one picture.",
+    "ask_face": "Which face do you want today? Pup, cat, or bear?",
+    "face_pup": "Woof! I'm a pup now.",
+    "face_cat": "Meow! I'm a cat now.",
+    "face_bear": "Hi! I'm a bear now.",
+    "face_none": "Okay, I'll keep this face.",
 }
 
 SILENT_TEXT = "Medicine time\n\nSay \"done\" when\nyou're finished"
@@ -149,6 +153,54 @@ JUNO_GESTURE_DEFS["juno_high_five"] = [
     {"time": 3.6, "motors": {"right_shoulder": 0.8, "right_elbow": 0.0}},
     {"time": 4.3, "motors": {"right_shoulder": 0.0}},
 ]
+
+
+DEFAULT_GESTURE_DEFS = json.loads(json.dumps(JUNO_GESTURE_DEFS))  # pristine copy for "reset"
+MOTOR_NAMES = ("neck", "torso", "left_shoulder", "right_shoulder", "left_elbow", "right_elbow")
+MAX_FRAMES, MAX_SECONDS = 24, 12.0
+
+
+def clean_frames(frames: Any) -> list[dict[str, Any]]:
+    """Validate keyframes from the website. Clamps values to [-1, 1]; raises ValueError."""
+    if not isinstance(frames, list) or not frames or len(frames) > MAX_FRAMES:
+        raise ValueError(f"a gesture needs 1 to {MAX_FRAMES} keyframes")
+    out, last = [], -1.0
+    for f in frames:
+        if not isinstance(f, dict):
+            raise ValueError("each keyframe must be an object")
+        t = float(f.get("time", -1))
+        if not (0.0 < t <= MAX_SECONDS) or t <= last:
+            raise ValueError(f"keyframe times must increase, between 0 and {MAX_SECONDS} s")
+        motors = {}
+        for m, v in (f.get("motors") or {}).items():
+            if m not in MOTOR_NAMES:
+                raise ValueError(f"unknown motor: {m}")
+            motors[m] = round(max(-1.0, min(1.0, float(v))), 3)
+        out.append({"time": round(t, 2), "motors": motors})
+        last = t
+    return out
+
+
+def load_gesture_overrides(folder: Optional[Path]) -> None:
+    """Apply gestures tuned on the website (data/juno/gestures.json)."""
+    if not folder:
+        return
+    path = Path(folder) / "gestures.json"
+    try:
+        if path.exists():
+            for name, frames in json.loads(path.read_text()).items():
+                if name in JUNO_GESTURE_DEFS:
+                    JUNO_GESTURE_DEFS[name] = clean_frames(frames)
+    except Exception as e:
+        print(f"[Juno] Ignoring bad gestures.json: {e}", flush=True)
+
+
+def save_gesture_overrides(folder: Optional[Path]) -> None:
+    if not folder:
+        return
+    changed = {k: v for k, v in JUNO_GESTURE_DEFS.items() if v != DEFAULT_GESTURE_DEFS.get(k)}
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    (Path(folder) / "gestures.json").write_text(json.dumps(changed, indent=2))
 
 
 def register_gestures(table: Optional[dict] = None) -> dict:
@@ -320,7 +372,7 @@ class JunoBrain:
             word = str(cmd.get("word", "")).lower()
             if word in ("yes",):
                 word = "now"
-            if word in ("done", "now", "later", "no"):
+            if word in ("done", "now", "later", "no") or word in FACES:
                 self._pending_word = "later" if word == "no" else word
                 self._pending_from_operator = True
         elif action == "start_dose":
@@ -336,8 +388,9 @@ class JunoBrain:
             if cmd.get("mode") in ("voice", "photo"):
                 self.store.config["mode"] = cmd["mode"]
                 changed = True
-            if cmd.get("face") in ("pup", "cat", "bear", "pebble"):
+            if cmd.get("face") in FACES and cmd["face"] != self.store.config.get("face"):
                 self.store.config["face"] = cmd["face"]
+                self.robot.set_face(cmd["face"])
                 changed = True
             if isinstance(cmd.get("demo_timing"), bool):
                 self.store.config["demo_timing"] = cmd["demo_timing"]
@@ -345,6 +398,52 @@ class JunoBrain:
             if changed:
                 self.store.save()
                 self.emit_config()
+        elif action == "get_gestures":
+            self.emit_gestures()
+        elif action == "pose":
+            # Live posing from the gesture editor: move to one keyframe and hold.
+            try:
+                frame = clean_frames([{"time": 0.6, "motors": cmd.get("motors") or {}}])
+            except ValueError as e:
+                self.emit({"type": "error", "message": str(e)})
+                return
+            self.robot.gesture(frame)
+        elif action == "play_frames":
+            try:
+                frames = clean_frames(cmd.get("frames"))
+            except ValueError as e:
+                self.emit({"type": "error", "message": str(e)})
+                return
+            self.robot.gesture(frames)
+        elif action == "save_gesture":
+            name = str(cmd.get("name", ""))
+            if name not in JUNO_GESTURE_DEFS:
+                self.emit({"type": "error", "message": f"unknown gesture: {name}"})
+                return
+            try:
+                JUNO_GESTURE_DEFS[name] = clean_frames(cmd.get("frames"))
+            except ValueError as e:
+                self.emit({"type": "error", "message": str(e)})
+                return
+            self._register_gestures()
+            save_gesture_overrides(self.store.folder)
+            self.emit({"type": "gesture_saved", "name": name})
+            self.emit_gestures()
+        elif action == "reset_gesture":
+            name = str(cmd.get("name", ""))
+            if name in DEFAULT_GESTURE_DEFS:
+                JUNO_GESTURE_DEFS[name] = json.loads(json.dumps(DEFAULT_GESTURE_DEFS[name]))
+                self._register_gestures()
+                save_gesture_overrides(self.store.folder)
+                self.emit_gestures()
+        elif action == "test_photo":
+            photo = self.robot.take_photo(save=False)
+            if photo:
+                self.emit({"type": "test_photo", "jpeg_b64": photo})
+            else:
+                self.emit({"type": "error", "message": "Camera gave no picture."})
+        elif action == "ask_face":
+            self.ask_face()
         elif action == "reset_streak":
             self.store.streak = 0
             self.store.last_confirmed_day = None
@@ -360,6 +459,28 @@ class JunoBrain:
             except queue.Empty:
                 return
             self.handle_command(cmd)
+
+    def _register_gestures(self) -> None:
+        try:
+            register_gestures()
+        except Exception:
+            pass  # tests / no robot libraries
+
+    def emit_gestures(self) -> None:
+        self.emit({"type": "gestures", "defs": JUNO_GESTURE_DEFS, "defaults": DEFAULT_GESTURE_DEFS})
+
+    def ask_face(self) -> None:
+        """Feature 4: the child picks Juno's face by saying its name."""
+        self.robot.say(LINES["ask_face"])
+        word, _ = self.wait_for(set(FACES), self.t["choose"])
+        if word in FACES:
+            self.store.config["face"] = word
+            self.store.save()
+            self.robot.set_face(word)
+            self.emit_config()
+            self.robot.say(LINES[f"face_{word}"], "juno_high_five")
+        else:
+            self.robot.say(LINES["face_none"])
 
     def emit_config(self) -> None:
         c = self.store.config
@@ -494,6 +615,7 @@ class JunoBrain:
     def run_forever(self, max_doses: Optional[int] = None) -> None:
         self.emit({"type": "ready"})
         self.emit_config()
+        self.emit_gestures()
         self.emit({"type": "streak", "streak": self.store.streak})
         self.set_state("waiting_window")
         doses = 0
@@ -544,10 +666,18 @@ def start_control_listener(commands: "queue.Queue[dict]", port: int = CONTROL_PO
 class GigiAdapter:
     """Connects JunoBrain to Gigi. Everything runs on the main thread (OpenCV needs it)."""
 
-    def __init__(self, character_name: str):
+    def __init__(self, face: str):
         from gigi.core.robot import Character  # heavy import, robot only
+        from gigi.core.config import ASSETS_DIR
+        from gigi.activities.juno.common import faces
+
         register_gestures()
-        self.gigi = Character(character_name=character_name, activity="juno")
+        written = faces.ensure_faces(Path(ASSETS_DIR) / "face")  # first start only
+        if written:
+            print(f"[Juno] Drew {len(written)} face frames.", flush=True)
+        faces.register_characters()
+        face = face if face in FACES else "pup"
+        self.gigi = Character(character_name=f"juno_{face}", activity="juno")
         self.gigi.show_camera_feed = False
         # Privacy (design plan 3.7): Juno only needs presence, never identity.
         self.gigi.disable_face_tracking = True
@@ -556,8 +686,22 @@ class GigiAdapter:
         print(f"[Juno] say: {text} ({gesture or 'no gesture'})", flush=True)
         self.gigi.run_character(viseme_data={"text": text, "file": None}, movement_data=gesture)
 
-    def gesture(self, name: str) -> None:
-        self.gigi.run_character(movement_data=name)
+    def gesture(self, name_or_frames) -> None:
+        """Play a gesture by name, or a list of keyframes from the editor."""
+        self.gigi.run_character(movement_data=name_or_frames)
+
+    def set_face(self, face: str) -> None:
+        """Swap the face while running (reload the sprite set in place)."""
+        f = getattr(self.gigi, "face", None)
+        if not f or face not in FACES:
+            return
+        try:
+            from gigi.expression.face_definitions import CHARACTERS
+            f.character = CHARACTERS[f"juno_{face}"]
+            f.initialize_character(save=True)
+            self.gigi._cv_wait(0.2)
+        except Exception as e:
+            print(f"[Juno] Face swap failed ({e}); it will apply on next start.", flush=True)
 
     def listen(self, seconds: float) -> str:
         h = getattr(self.gigi, "hearing", None)
@@ -573,7 +717,7 @@ class GigiAdapter:
         if face:
             face.display_text(text or None)
 
-    def take_photo(self) -> Optional[str]:
+    def take_photo(self, save: bool = True) -> Optional[str]:
         v = getattr(self.gigi, "vision", None)
         if not v:
             return None
@@ -598,6 +742,8 @@ class GigiAdapter:
             ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
             if not ok:
                 return None
+            if not save:  # test photo for aiming the camera: never stored
+                return base64.b64encode(buf.tobytes()).decode("ascii")
             # Saved only because the family chose photo mode, and only from the dose window.
             from gigi.core.config import DATA_DIR
             folder = Path(DATA_DIR) / "juno" / "photos"
@@ -638,10 +784,10 @@ def main() -> None:
     signal.signal(signal.SIGTERM, on_term)
 
     store = JunoStore(Path(DATA_DIR) / "juno")
+    load_gesture_overrides(store.folder)
     commands: "queue.Queue[dict]" = queue.Queue()
     start_control_listener(commands)
-    character = FACE_TO_CHARACTER.get(store.config.get("face", "pup"), "fuzzy")
-    robot = GigiAdapter(character)
+    robot = GigiAdapter(store.config.get("face", "pup"))
     brain = JunoBrain(robot, store, print_event, commands)
     try:
         brain.run_forever()
