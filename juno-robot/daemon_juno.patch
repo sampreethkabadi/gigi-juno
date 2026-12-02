@@ -1,0 +1,67 @@
+diff --git a/src/gigi/core/daemon.py b/src/gigi/core/daemon.py
+index a836af2..4f54d3f 100644
+--- a/src/gigi/core/daemon.py
++++ b/src/gigi/core/daemon.py
+@@ -1508,6 +1508,9 @@ class ExecutionManager:
+             try:
+                 for line in stream:
+                     print(f"[{label}] {line.rstrip()}")
++                    # Juno (Group 7): relay structured routine events to the app.
++                    if line.startswith(JUNO_EVENT_PREFIX):
++                        _relay_juno_event(line[len(JUNO_EVENT_PREFIX):])
+             except Exception:
+                 pass
+ 
+@@ -1775,6 +1778,24 @@ def pregenerate_activity_speech(plan_data: dict[str, Any], activity_folder: str)
+ 
+ # --- Command Protocol Dispatch ---
+ 
++# --- Juno (I440/540 Group 7) bridge ---
++# juno.py prints "JUNO_EVENT {json}" lines; the daemon relays them to the
++# connected app. The app's "juno" commands are passed to juno.py over UDP.
++JUNO_EVENT_PREFIX = "JUNO_EVENT "
++JUNO_CONTROL_PORT = int(os.environ.get("JUNO_CONTROL_PORT", "5011"))
++
++
++def _relay_juno_event(raw: str) -> None:
++    """Send one Juno event line to the connected client, ignoring bad JSON."""
++    try:
++        event = json.loads(raw)
++    except (json.JSONDecodeError, TypeError):
++        return
++    if isinstance(event, dict):
++        event["status"] = "juno_event"
++        send_to_active_client(event)
++
++
+ def process_command_line(line: str) -> None:
+     """Parse and dispatch one application command without its newline delimiter.
+ 
+@@ -3113,6 +3134,27 @@ def process_command_line(line: str) -> None:
+         send_to_active_client({"status": "exiting", "message": "Goodbye!"})
+         close_active_client()
+ 
++    elif command == "juno":
++        # Juno (Group 7): pass operator events to the running Juno activity.
++        if not isinstance(msg, dict):
++            send_to_active_client({"status": "juno_error", "message": "juno needs a JSON command."})
++            return
++        status_info = execution_manager.get_status()
++        running_name = str(status_info.get("name") or "").lower()
++        if not (status_info.get("running") and "juno" in running_name):
++            send_to_active_client({
++                "status": "juno_error",
++                "message": "Juno is not running. Start it first (run juno).",
++            })
++            return
++        try:
++            payload = json.dumps(msg).encode("utf-8")
++            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
++                sock.sendto(payload, ("127.0.0.1", JUNO_CONTROL_PORT))
++            send_to_active_client({"status": "juno_ack", "action": msg.get("action")})
++        except Exception as e:
++            send_to_active_client({"status": "juno_error", "message": f"Could not reach Juno: {e}"})
++
+     else:
+         send_to_active_client({"status": "error", "message": f"Unknown command: {command}"})
+ 

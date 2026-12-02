@@ -151,18 +151,27 @@ describe('Juno views', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  test('operator uses the calibration test command for gestures when Juno is not running', () => {
+  test('operator gestures go through the running Juno routine only', () => {
     const s = renderStore();
     const send = jest.fn();
-    let tree: ReactTestRenderer.ReactTestRenderer;
-    act(() => {
-      tree = ReactTestRenderer.create(
-        <JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />
-      );
-    });
-    const btn = tree!.root.find((n) => n.props.accessibilityLabel === 'Point' && typeof n.props.onPress === 'function');
-    act(() => btn.props.onPress());
-    expect(send).toHaveBeenCalledWith({ command: 'calib_test_gesture', gesture: 'juno_point' });
+    const mount = () => {
+      let tree: ReactTestRenderer.ReactTestRenderer;
+      act(() => {
+        tree = ReactTestRenderer.create(
+          <JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />
+        );
+      });
+      return tree!.root.findAll((n) => n.props.accessibilityLabel === 'Point' && typeof n.props.onPress === 'function');
+    };
+    // Not running yet: the Point button is disabled (no press handler)
+    expect(mount()).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
+
+    act(() => s.get().observeDaemon({ status: 'starting', name: 'juno.py' }));
+    const after = mount();
+    expect(after.length).toBeGreaterThan(0);
+    act(() => after[0].props.onPress());
+    expect(send).toHaveBeenCalledWith({ command: 'juno', action: 'gesture', name: 'juno_point' });
   });
 
   test('operator Start sends run juno', () => {

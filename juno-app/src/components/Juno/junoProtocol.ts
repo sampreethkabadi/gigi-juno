@@ -14,8 +14,7 @@
  *   {command: 'juno', action: 'alert'}                      force the private caregiver alert
  *   {command: 'juno', action: 'set', mode?, face?, demo_timing?}
  *   {command: 'juno', action: 'reset_streak'}
- *   {command: 'calib_test_gesture', gesture}               gesture when Juno is NOT running
- *                                                           (already supported by the professor's daemon)
+ *   (Juno's gestures live in juno.py, so they only play while Juno is running.)
  *
  * Robot -> laptop (printed by juno.py as `JUNO_EVENT {...}` and forwarded by the daemon)
  *   {status: 'juno_event', type: 'state', state, prompts?, dose?}

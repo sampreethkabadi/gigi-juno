@@ -63,9 +63,8 @@ export const GestureTestView: React.FC<Props> = ({ connectionStatus, sendJsonCom
   const finished = step >= order.length;
 
   const play = () => {
-    if (!connected || !current) return;
-    if (junoRunning) void sendJsonCommand({ command: 'juno', action: 'gesture', name: current.name });
-    else void sendJsonCommand({ command: 'calib_test_gesture', gesture: current.name });
+    if (!connected || !junoRunning || !current) return;
+    void sendJsonCommand({ command: 'juno', action: 'gesture', name: current.name });
   };
 
   const record = (answer: Answer) => {
@@ -169,7 +168,7 @@ export const GestureTestView: React.FC<Props> = ({ connectionStatus, sendJsonCom
           <View>
             <View style={js.row}>
               <TouchableOpacity
-                style={[js.btn, js.btnPrimary, !connected && js.btnDisabled]}
+                style={[js.btn, js.btnPrimary, (!connected || !junoRunning) && js.btnDisabled]}
                 onPress={play}
                 accessibilityRole="button"
                 accessibilityLabel="Play this gesture on the robot"
@@ -185,8 +184,10 @@ export const GestureTestView: React.FC<Props> = ({ connectionStatus, sendJsonCom
                 </Text>
               )}
             </View>
-            {!connected && (
-              <Text style={[js.note, { marginTop: 8 }]}>Connect to the robot to play gestures. You can still record answers.</Text>
+            {(!connected || !junoRunning) && (
+              <Text style={[js.note, { marginTop: 8 }]}>
+                {!connected ? 'Connect to the robot' : 'Start Juno on the Juno Operator tab'} to play gestures. You can still record answers.
+              </Text>
             )}
             <TextInput
               style={[js.input, { marginTop: 12 }]}

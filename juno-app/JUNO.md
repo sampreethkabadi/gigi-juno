@@ -14,10 +14,10 @@ Live site: https://sampreethkabadi.github.io/gigi-juno/ (Chrome or Edge on a com
 
 The new code lives in `src/components/Juno/`. `junoProtocol.ts` documents every message the console sends and expects.
 
-## What works today vs. later
+## What needs what
 
-- **Works now:** connecting, calibration, activities, and the gesture buttons. Gestures use the daemon's existing `calib_test_gesture` command. The robot needs the `juno_*` gestures from `src/gigi/expression/gesture_definitions.py` on this branch.
-- **Needs the Juno activity and daemon patch (build plan Days 2 and 3):** start routine, "child said…", say a line, caregiver alerts, and the live dose log. Until then, use "Load sample data" on the Parent View to preview it.
+- **Works with the professor's code as is:** connecting, calibration, activities.
+- **Needs Juno installed on the robot** (see `juno-robot/README.md`; Bluetooth-safe): start/stop, gestures, "child said…", say a line, caregiver alerts, photos, the live dose log. Juno's 6 gestures live inside `juno.py`, so they play only while Juno is running. Until then, use "Load sample data" on the Parent View to preview it.
 
 ## Run locally
 

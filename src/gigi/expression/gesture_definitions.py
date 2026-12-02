@@ -342,62 +342,6 @@ BASIC_GESTURES["alive_shift"] = [
 ]
 
 
-# --- Juno (I440/540 Group 7) gestures ---
-# Table 2 of the Juno design plan. Hands have no motors, so every gesture uses
-# the shoulder, elbow, neck and torso. Sign conventions follow the gestures
-# above: +right_shoulder raises the right arm, +neck looks left, +torso turns
-# left; left-arm values are mirrored (sign flipped). The medicine is assumed to
-# sit to Juno's right. Holds repeat the previous values on purpose.
-# STARTER VALUES: tune each one on the calibrated robot with the
-# website's test-gesture button before using it with testers.
-
-BASIC_GESTURES["juno_hello"] = [
-    {"time": 0.5, "motors": {"right_shoulder": 0.7, "right_elbow": 0.0, "neck": 0.0}},
-    {"time": 0.9, "motors": {"right_elbow": -0.5}},
-    {"time": 1.3, "motors": {"right_elbow": 0.5}},
-    {"time": 1.7, "motors": {"right_elbow": -0.5}},
-    {"time": 2.1, "motors": {"right_elbow": 0.0}},
-    {"time": 2.7, "motors": {"right_shoulder": 0.0}},
-]
-
-# Arm and gaze toward the medicine together, held so the child can follow it.
-BASIC_GESTURES["juno_point"] = [
-    {"time": 0.8, "motors": {"right_shoulder": 0.4, "right_elbow": 0.3, "neck": -0.5, "torso": -0.2}},
-    {"time": 2.3, "motors": {"right_shoulder": 0.4, "right_elbow": 0.3, "neck": -0.5, "torso": -0.2}},
-    {"time": 3.0, "motors": {"right_shoulder": 0.0, "right_elbow": 0.0, "neck": 0.0, "torso": 0.0}},
-]
-
-# Left arm offers option one, right arm offers option two; head follows each.
-BASIC_GESTURES["juno_choose"] = [
-    {"time": 0.8, "motors": {"left_shoulder": -0.4, "neck": 0.5}},
-    {"time": 1.6, "motors": {"left_shoulder": -0.4, "neck": 0.5}},
-    {"time": 2.1, "motors": {"left_shoulder": 0.0, "neck": 0.0}},
-    {"time": 2.9, "motors": {"right_shoulder": 0.4, "neck": -0.5}},
-    {"time": 3.7, "motors": {"right_shoulder": 0.4, "neck": -0.5}},
-    {"time": 4.3, "motors": {"right_shoulder": 0.0, "neck": 0.0}},
-]
-
-# "Juno's turn": hand comes to the chest and the head looks at the hand.
-BASIC_GESTURES["juno_my_turn"] = [
-    {"time": 0.8, "motors": {"right_shoulder": 0.3, "right_elbow": -0.6, "neck": -0.3}},
-    {"time": 2.0, "motors": {"right_shoulder": 0.3, "right_elbow": -0.6, "neck": -0.3}},
-    {"time": 2.6, "motors": {"right_shoulder": 0.0, "right_elbow": 0.0, "neck": 0.0}},
-]
-
-# Calm pause: one forearm forward and still, body facing the child.
-BASIC_GESTURES["juno_wait"] = [
-    {"time": 1.0, "motors": {"right_elbow": 0.4, "torso": 0.0, "neck": 0.0}},
-    {"time": 3.0, "motors": {"right_elbow": 0.4, "torso": 0.0, "neck": 0.0}},
-    {"time": 3.8, "motors": {"right_elbow": 0.0}},
-]
-
-# Arm up and held for about three seconds.
-BASIC_GESTURES["juno_high_five"] = [
-    {"time": 0.6, "motors": {"right_shoulder": 0.8, "right_elbow": 0.0}},
-    {"time": 3.6, "motors": {"right_shoulder": 0.8, "right_elbow": 0.0}},
-    {"time": 4.3, "motors": {"right_shoulder": 0.0}},
-]
-
 # --- Backwards-compatible public alias ---
 
 basic_sequences: Dict[str, List[Dict[str, Any]]] = BASIC_GESTURES

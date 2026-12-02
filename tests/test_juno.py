@@ -24,6 +24,7 @@ _spec.loader.exec_module(juno)
 _gspec = importlib.util.spec_from_file_location("gd", ROOT / "src/gigi/expression/gesture_definitions.py")
 gd = importlib.util.module_from_spec(_gspec)
 _gspec.loader.exec_module(gd)
+juno.register_gestures(gd.BASIC_GESTURES)
 
 
 class FakeClock:
@@ -223,6 +224,32 @@ class TestRoutine(unittest.TestCase):
         brain.run_dose("morning")
         for g in set(robot.gestures):
             self.assertIn(g, gd.BASIC_GESTURES, g)
+
+
+class TestGestures(unittest.TestCase):
+    MOTORS = {"neck", "torso", "left_shoulder", "right_shoulder", "left_elbow", "right_elbow"}
+
+    def test_six_gestures_valid(self):
+        self.assertEqual(sorted(juno.JUNO_GESTURE_DEFS), sorted(
+            ["juno_hello", "juno_point", "juno_choose", "juno_my_turn", "juno_wait", "juno_high_five"]))
+        for name, seq in juno.JUNO_GESTURE_DEFS.items():
+            times = [k["time"] for k in seq]
+            self.assertEqual(times, sorted(times), name)
+            for k in seq:
+                for motor, v in k["motors"].items():
+                    self.assertIn(motor, self.MOTORS, name)
+                    self.assertTrue(-1.0 <= v <= 1.0, (name, motor, v))
+
+    def test_registration_keeps_professors_gestures(self):
+        table = {"wave_hello": []}
+        juno.register_gestures(table)
+        self.assertIn("wave_hello", table)
+        self.assertIn("juno_point", table)
+
+    def test_gesture_file_is_unmodified(self):
+        # The fleet updater overwrites this file; Juno must not depend on editing it.
+        src = (ROOT / "src/gigi/expression/gesture_definitions.py").read_text()
+        self.assertNotIn("juno_", src)
 
 
 class TestStreak(unittest.TestCase):

@@ -91,6 +91,75 @@ SILENT_TEXT = "Medicine time\n\nSay \"done\" when\nyou're finished"
 
 
 # --------------------------------------------------------------------------
+# Gestures (Table 2 of the design plan)
+# --------------------------------------------------------------------------
+# Kept here, not in gesture_definitions.py, so the professor's fleet updater
+# (which overwrites src/gigi files) can't remove them. Registered into Gigi's
+# shared BASIC_GESTURES table when Juno starts.
+# Signs follow Gigi's existing gestures: +right_shoulder raises the right arm,
+# +neck looks left, +torso turns left; left-arm values are mirrored. The
+# medicine is assumed to sit to Juno's right. Holds repeat values on purpose.
+# STARTER VALUES: tune on the calibrated robot.
+
+JUNO_GESTURE_DEFS: dict[str, list[dict[str, Any]]] = {}
+
+JUNO_GESTURE_DEFS["juno_hello"] = [
+    {"time": 0.5, "motors": {"right_shoulder": 0.7, "right_elbow": 0.0, "neck": 0.0}},
+    {"time": 0.9, "motors": {"right_elbow": -0.5}},
+    {"time": 1.3, "motors": {"right_elbow": 0.5}},
+    {"time": 1.7, "motors": {"right_elbow": -0.5}},
+    {"time": 2.1, "motors": {"right_elbow": 0.0}},
+    {"time": 2.7, "motors": {"right_shoulder": 0.0}},
+]
+
+# Arm and gaze toward the medicine together, held so the child can follow it.
+JUNO_GESTURE_DEFS["juno_point"] = [
+    {"time": 0.8, "motors": {"right_shoulder": 0.4, "right_elbow": 0.3, "neck": -0.5, "torso": -0.2}},
+    {"time": 2.3, "motors": {"right_shoulder": 0.4, "right_elbow": 0.3, "neck": -0.5, "torso": -0.2}},
+    {"time": 3.0, "motors": {"right_shoulder": 0.0, "right_elbow": 0.0, "neck": 0.0, "torso": 0.0}},
+]
+
+# Left arm offers option one, right arm offers option two; head follows each.
+JUNO_GESTURE_DEFS["juno_choose"] = [
+    {"time": 0.8, "motors": {"left_shoulder": -0.4, "neck": 0.5}},
+    {"time": 1.6, "motors": {"left_shoulder": -0.4, "neck": 0.5}},
+    {"time": 2.1, "motors": {"left_shoulder": 0.0, "neck": 0.0}},
+    {"time": 2.9, "motors": {"right_shoulder": 0.4, "neck": -0.5}},
+    {"time": 3.7, "motors": {"right_shoulder": 0.4, "neck": -0.5}},
+    {"time": 4.3, "motors": {"right_shoulder": 0.0, "neck": 0.0}},
+]
+
+# "Juno's turn": hand comes to the chest and the head looks at the hand.
+JUNO_GESTURE_DEFS["juno_my_turn"] = [
+    {"time": 0.8, "motors": {"right_shoulder": 0.3, "right_elbow": -0.6, "neck": -0.3}},
+    {"time": 2.0, "motors": {"right_shoulder": 0.3, "right_elbow": -0.6, "neck": -0.3}},
+    {"time": 2.6, "motors": {"right_shoulder": 0.0, "right_elbow": 0.0, "neck": 0.0}},
+]
+
+# Calm pause: one forearm forward and still, body facing the child.
+JUNO_GESTURE_DEFS["juno_wait"] = [
+    {"time": 1.0, "motors": {"right_elbow": 0.4, "torso": 0.0, "neck": 0.0}},
+    {"time": 3.0, "motors": {"right_elbow": 0.4, "torso": 0.0, "neck": 0.0}},
+    {"time": 3.8, "motors": {"right_elbow": 0.0}},
+]
+
+# Arm up and held for about three seconds.
+JUNO_GESTURE_DEFS["juno_high_five"] = [
+    {"time": 0.6, "motors": {"right_shoulder": 0.8, "right_elbow": 0.0}},
+    {"time": 3.6, "motors": {"right_shoulder": 0.8, "right_elbow": 0.0}},
+    {"time": 4.3, "motors": {"right_shoulder": 0.0}},
+]
+
+
+def register_gestures(table: Optional[dict] = None) -> dict:
+    """Add Juno's gestures to Gigi's shared gesture table (same dict object)."""
+    if table is None:
+        from gigi.expression.gesture_definitions import BASIC_GESTURES as table
+    table.update(JUNO_GESTURE_DEFS)
+    return table
+
+
+# --------------------------------------------------------------------------
 # Words
 # --------------------------------------------------------------------------
 
@@ -459,6 +528,7 @@ class GigiAdapter:
 
     def __init__(self, character_name: str):
         from gigi.core.robot import Character  # heavy import, robot only
+        register_gestures()
         self.gigi = Character(character_name=character_name, activity="juno")
         self.gigi.show_camera_feed = False
         # Privacy (design plan 3.7): Juno only needs presence, never identity.

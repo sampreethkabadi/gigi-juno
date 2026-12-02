@@ -58,11 +58,10 @@ export const JunoOperatorView: React.FC<Props> = ({
   const junoCmd = (action: string, extra: Record<string, any> = {}) =>
     send({ command: 'juno', action, ...extra });
 
+  // Juno's gestures live inside the Juno activity (so the professor's updater
+  // can't remove them), so they play through the running routine.
   const playGesture = (name: string) => {
-    // During the routine, Juno plays it so it doesn't fight its own motion.
-    // Otherwise use the daemon's built-in test-gesture command.
     if (juno.running) junoCmd('gesture', { name });
-    else send({ command: 'calib_test_gesture', gesture: name });
   };
 
   // The robot answers with 'starting' (or an error if the Juno activity isn't
@@ -139,11 +138,11 @@ export const JunoOperatorView: React.FC<Props> = ({
       <View style={js.section}>
         <Text style={js.h2}>Gestures</Text>
         <Text style={[js.note, { marginBottom: 10 }]}>
-          Works even when Juno isn't running (uses the calibration test command). The robot needs the juno_* gestures installed.
+          Start Juno first: the gestures are part of the Juno routine. Use these to test and tune each motion.
         </Text>
         <View style={js.row}>
           {JUNO_GESTURES.map((g) => (
-            <Btn key={g.name} label={g.label} onPress={() => playGesture(g.name)} disabled={!connected} />
+            <Btn key={g.name} label={g.label} onPress={() => playGesture(g.name)} disabled={!connected || !juno.running} />
           ))}
           <Btn label="Home" onPress={() => send({ command: 'calib_home' })} disabled={!connected || juno.running} />
         </View>
