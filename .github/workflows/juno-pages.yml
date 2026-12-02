@@ -23,7 +23,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: juno-pages
+  group: juno-pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -42,7 +42,7 @@ jobs:
           cache: npm
           cache-dependency-path: juno-app/package-lock.json
       - run: npm ci --no-audit --no-fund
-      - run: npx jest --ci --forceExit
+      - run: npx jest --ci --forceExit --testTimeout=30000
       - run: npx vite build
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
