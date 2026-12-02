@@ -1,0 +1,190 @@
+/**
+ * Tests for the Juno additions: the event store and the three Juno tabs.
+ */
+import React from 'react';
+import ReactTestRenderer from 'react-test-renderer';
+import { useJunoStore, JunoStore } from '../src/components/Juno/useJunoStore';
+import { JunoOperatorView } from '../src/components/Juno/JunoOperatorView';
+import { JunoParentView } from '../src/components/Juno/JunoParentView';
+import { GestureTestView } from '../src/components/Juno/GestureTestView';
+import { JUNO_GESTURES } from '../src/components/Juno/junoProtocol';
+
+const { act } = ReactTestRenderer;
+
+function renderStore(): { get: () => JunoStore } {
+  let store: JunoStore | null = null;
+  const Probe = () => {
+    store = useJunoStore();
+    return null;
+  };
+  act(() => {
+    ReactTestRenderer.create(<Probe />);
+  });
+  return { get: () => store as unknown as JunoStore };
+}
+
+beforeEach(() => {
+  try {
+    (globalThis as any).localStorage?.clear();
+  } catch {}
+});
+
+describe('useJunoStore', () => {
+  test('starts idle and not running', () => {
+    const s = renderStore();
+    expect(s.get().state).toBe('idle');
+    expect(s.get().running).toBe(false);
+  });
+
+  test('does not claim Juno is running until the robot says it started', () => {
+    const s = renderStore();
+    act(() => s.get().observeDaemon({ status: 'error', message: "Script 'juno' not found" }));
+    expect(s.get().running).toBe(false);
+    act(() => s.get().observeDaemon({ status: 'starting', name: 'juno.py', type: 'core' }));
+    expect(s.get().state).toBe('waiting_window');
+    expect(s.get().running).toBe(true);
+  });
+
+  test('marks Juno stopped when its process completes or is stopped', () => {
+    const s = renderStore();
+    act(() => s.get().observeDaemon({ status: 'starting', name: 'juno.py' }));
+    act(() => s.get().observeDaemon({ status: 'success', event: 'completed', name: 'juno.py' }));
+    expect(s.get().state).toBe('stopped');
+    expect(s.get().running).toBe(false);
+
+    act(() => s.get().observeDaemon({ status: 'starting', name: 'juno.py' }));
+    act(() => s.get().observeDaemon({ status: 'stopped', message: 'Stopped' }));
+    expect(s.get().running).toBe(false);
+  });
+
+  test('ignores other activities finishing', () => {
+    const s = renderStore();
+    act(() => s.get().observeDaemon({ status: 'starting', name: 'juno.py' }));
+    act(() => s.get().observeDaemon({ status: 'success', event: 'completed', name: 'dance.py' }));
+    expect(s.get().running).toBe(true);
+  });
+
+  test('follows state, heard, log, streak, alert and config events', () => {
+    const s = renderStore();
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'state', state: 'greet', dose: 'bedtime' }));
+    expect(s.get().state).toBe('greet');
+    expect(s.get().dose).toBe('bedtime');
+    expect(s.get().prompts).toBe(0);
+
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'state', state: 'silent_prompt', prompts: 2 }));
+    expect(s.get().prompts).toBe(2);
+
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'heard', word: 'later' }));
+    expect(s.get().lastHeard).toBe('later');
+
+    act(() =>
+      s.get().handleEvent({ status: 'juno_event', type: 'log', dose: 'bedtime', result: 'not_confirmed', mode: 'voice', prompts: 2 })
+    );
+    expect(s.get().log).toHaveLength(1);
+    expect(s.get().log[0].result).toBe('not_confirmed');
+
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'alert', message: 'Bedtime dose not confirmed' }));
+    expect(s.get().alert?.message).toBe('Bedtime dose not confirmed');
+
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'streak', streak: 4 }));
+    expect(s.get().streak).toBe(4);
+
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'config', mode: 'photo', face: 'pup', demo_timing: false }));
+    expect(s.get().mode).toBe('photo');
+    expect(s.get().face).toBe('pup');
+    expect(s.get().demoTiming).toBe(false);
+  });
+
+  test('treats anything but "confirmed" as not confirmed (never a false dose-taken entry)', () => {
+    const s = renderStore();
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'log', result: 'maybe' }));
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'log' }));
+    expect(s.get().log.every((e) => e.result === 'not_confirmed')).toBe(true);
+  });
+
+  test('ignores malformed messages', () => {
+    const s = renderStore();
+    act(() => {
+      s.get().handleEvent(null);
+      s.get().handleEvent({ status: 'juno_event', type: 'state', state: 42 });
+      s.get().handleEvent({ status: 'something_else', type: 'log' });
+    });
+    expect(s.get().state).toBe('idle');
+    expect(s.get().log).toHaveLength(0);
+  });
+
+  test('sample data and clear', () => {
+    const s = renderStore();
+    act(() => s.get().loadSampleData());
+    expect(s.get().log.length).toBeGreaterThan(0);
+    expect(s.get().alert).not.toBeNull();
+    act(() => s.get().clearLog());
+    expect(s.get().log).toHaveLength(0);
+    expect(s.get().streak).toBe(0);
+    expect(s.get().alert).toBeNull();
+  });
+});
+
+describe('Juno views', () => {
+  test('gesture list matches the six gestures in the design plan', () => {
+    expect(JUNO_GESTURES.map((g) => g.name)).toEqual([
+      'juno_hello',
+      'juno_point',
+      'juno_choose',
+      'juno_my_turn',
+      'juno_wait',
+      'juno_high_five',
+    ]);
+  });
+
+  test('operator sends nothing while disconnected', () => {
+    const s = renderStore();
+    const send = jest.fn();
+    let tree: ReactTestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = ReactTestRenderer.create(
+        <JunoOperatorView juno={s.get()} connectionStatus="disconnected" isRobotCalibrated={null} sendJsonCommand={send} onGoToConnect={() => {}} />
+      );
+    });
+    const hello = tree!.root.findAll((n) => n.props.accessibilityLabel === 'Hello' && typeof n.props.onPress !== 'undefined');
+    hello.forEach((n) => n.props.onPress && n.props.onPress());
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  test('operator uses the calibration test command for gestures when Juno is not running', () => {
+    const s = renderStore();
+    const send = jest.fn();
+    let tree: ReactTestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = ReactTestRenderer.create(
+        <JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />
+      );
+    });
+    const btn = tree!.root.find((n) => n.props.accessibilityLabel === 'Point' && typeof n.props.onPress === 'function');
+    act(() => btn.props.onPress());
+    expect(send).toHaveBeenCalledWith({ command: 'calib_test_gesture', gesture: 'juno_point' });
+  });
+
+  test('operator Start sends run juno', () => {
+    const s = renderStore();
+    const send = jest.fn();
+    let tree: ReactTestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = ReactTestRenderer.create(
+        <JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />
+      );
+    });
+    const btn = tree!.root.find((n) => n.props.accessibilityLabel === 'Start Juno' && typeof n.props.onPress === 'function');
+    act(() => btn.props.onPress());
+    expect(send).toHaveBeenCalledWith({ command: 'run', name: 'juno' });
+  });
+
+  test('parent view and gesture test render', () => {
+    const s = renderStore();
+    act(() => s.get().loadSampleData());
+    act(() => {
+      ReactTestRenderer.create(<JunoParentView juno={s.get()} connectionStatus="disconnected" sendJsonCommand={jest.fn()} />);
+      ReactTestRenderer.create(<GestureTestView connectionStatus="disconnected" sendJsonCommand={jest.fn()} junoRunning={false} />);
+    });
+  });
+});

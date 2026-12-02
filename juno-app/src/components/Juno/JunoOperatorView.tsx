@@ -65,10 +65,9 @@ export const JunoOperatorView: React.FC<Props> = ({
     else send({ command: 'calib_test_gesture', gesture: name });
   };
 
-  const startJuno = () => {
-    send({ command: 'run', name: 'juno' });
-    juno.setLocalState('waiting_window');
-  };
+  // The robot answers with 'starting' (or an error if the Juno activity isn't
+  // installed yet); the store switches state only on that answer.
+  const startJuno = () => send({ command: 'run', name: 'juno' });
   const stopJuno = () => {
     send({ command: 'stop' });
     juno.setLocalState('stopped');

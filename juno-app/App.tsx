@@ -990,6 +990,7 @@ function AppContent({
   };
 
   const processServerMessage = (msg: any) => {
+    juno.observeDaemon(msg);
     if (msg && typeof msg.status === 'string' && msg.status.startsWith('juno')) {
       juno.handleEvent(msg);
       if (msg.type === 'alert') {

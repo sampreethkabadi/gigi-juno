@@ -64,6 +64,7 @@ export interface JunoStore {
   alert: JunoAlert | null;
   photoB64: string | null;
   handleEvent: (msg: any) => void;
+  observeDaemon: (msg: any) => void;
   setLocalState: (s: JunoState) => void;
   setMode: (m: ConfirmMode) => void;
   setFace: (f: JunoFace) => void;
@@ -147,6 +148,21 @@ export function useJunoStore(): JunoStore {
     }
   }, []);
 
+  // Follow the daemon's own lifecycle messages so the console never shows Juno
+  // as running when the robot didn't actually start it (or it has ended).
+  const observeDaemon = useCallback((msg: any) => {
+    if (!msg || typeof msg !== 'object') return;
+    const name = String(msg.name || '').toLowerCase();
+    const isJuno = name.includes('juno');
+    if (msg.status === 'starting' && isJuno) {
+      setState('waiting_window');
+    } else if (msg.event === 'completed' && isJuno) {
+      setState('stopped');
+    } else if (msg.status === 'stopped') {
+      setState((prev) => (prev === 'idle' ? prev : 'stopped'));
+    }
+  }, []);
+
   const loadSampleData = useCallback(() => {
     const day = 24 * 60 * 60 * 1000;
     const now = Date.now();
@@ -180,6 +196,7 @@ export function useJunoStore(): JunoStore {
     alert,
     photoB64,
     handleEvent,
+    observeDaemon,
     setLocalState: setState,
     setMode,
     setFace,
