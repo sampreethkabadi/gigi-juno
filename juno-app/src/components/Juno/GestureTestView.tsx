@@ -64,7 +64,7 @@ export const GestureTestView: React.FC<Props> = ({ connectionStatus, sendJsonCom
 
   const play = () => {
     if (!connected || !junoRunning || !current) return;
-    void sendJsonCommand({ command: 'juno', action: 'gesture', name: current.name });
+    void sendJsonCommand({ command: 'juno', action: 'gesture', name: current.name, now: new Date().toISOString().slice(0, 19) });
   };
 
   const record = (answer: Answer) => {

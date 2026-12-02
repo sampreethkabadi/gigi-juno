@@ -107,7 +107,12 @@ else
 fi
 
 say ""
-say "Installed. To load the new daemon, restart once:"
-say "    sudo reboot"
-say "Then reconnect the website over Bluetooth, open Juno Operator, and press Start Juno."
+if [ "$ALREADY" = "1" ]; then
+  say "Updated Juno. The daemon was already patched, so NO reboot is needed."
+  say "On the website: Juno Operator -> Stop Juno (if running) -> Start Juno."
+else
+  say "Installed. To load the new daemon, restart once:"
+  say "    sudo reboot"
+  say "Then reconnect the website over Bluetooth, open Juno Operator, and press Start Juno."
+fi
 say "To undo later: bash $HERE/install.sh --undo"

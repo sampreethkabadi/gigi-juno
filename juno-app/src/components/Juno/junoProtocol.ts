@@ -28,6 +28,7 @@
 
 export type JunoState =
   | 'idle'
+  | 'loading'
   | 'waiting_window'
   | 'greet'
   | 'choose'
@@ -79,7 +80,8 @@ export const JUNO_LINES: { label: string; text: string; gesture?: string }[] = [
 
 export const STATE_LABELS: Record<JunoState, string> = {
   idle: 'Not running',
-  waiting_window: 'Waiting for dose time',
+  loading: 'Loading Juno on the robot (about 30 s)…',
+  waiting_window: 'Ready: waiting for a dose',
   greet: 'Greeting the child',
   choose: 'Offering a choice',
   later_wait: 'Child chose "later" (waiting)',
@@ -90,6 +92,21 @@ export const STATE_LABELS: Record<JunoState, string> = {
   alerted: 'Caregiver alerted privately',
   done: 'Routine finished',
   stopped: 'Stopped',
+};
+
+// What the operator (or child) should do next, per step.
+export const NEXT_STEP: Partial<Record<JunoState, string>> = {
+  loading: 'Wait for Juno to finish loading.',
+  waiting_window: 'Press "Start dose now" to begin the routine.',
+  greet: 'Juno is greeting the child.',
+  choose: 'Child says "now" or "later". If Juno misses it, press the word below.',
+  later_wait: 'Child says "now" when ready.',
+  my_turn: 'Juno is showing its turn first.',
+  wait_confirm: 'Child says "done" after the medicine. If Juno misses it, press "done" below.',
+  silent_prompt: 'Calm reminder on screen. Child says "done", or Juno alerts the caregiver.',
+  celebrate: 'Dose confirmed!',
+  alerted: 'Caregiver alerted. See Parent View.',
+  done: 'Routine finished. Press "Start dose now" for another run.',
 };
 
 export const ACTIVE_STATES: JunoState[] = [

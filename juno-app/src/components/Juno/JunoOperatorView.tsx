@@ -1,7 +1,14 @@
 import React, { useState } from 'react';
 import { ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { ConnectionStatus } from '../../types';
-import { JUNO_GESTURES, JUNO_LINES, JunoFace, STATE_LABELS } from './junoProtocol';
+import { JUNO_GESTURES, JUNO_LINES, JunoFace, NEXT_STEP, STATE_LABELS } from './junoProtocol';
+
+// Laptop local time, sent with every command: the robot's clock can be weeks off.
+const localNow = () => {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+};
 import { JunoStore } from './useJunoStore';
 import { C, js } from './junoStyles';
 
@@ -56,12 +63,13 @@ export const JunoOperatorView: React.FC<Props> = ({
     if (connected) void sendJsonCommand(obj);
   };
   const junoCmd = (action: string, extra: Record<string, any> = {}) =>
-    send({ command: 'juno', action, ...extra });
+    send({ command: 'juno', action, now: localNow(), ...extra });
 
   // Juno's gestures live inside the Juno activity (so the professor's updater
   // can't remove them), so they play through the running routine.
+  const live = juno.running && juno.state !== 'loading';
   const playGesture = (name: string) => {
-    if (juno.running) junoCmd('gesture', { name });
+    if (live) junoCmd('gesture', { name });
   };
 
   // The robot answers with 'starting' (or an error if the Juno activity isn't
@@ -107,16 +115,24 @@ export const JunoOperatorView: React.FC<Props> = ({
             Prompts used: {juno.prompts} of 2{juno.lastHeard ? `  ·  Last heard: "${juno.lastHeard}"` : ''}
           </Text>
         </View>
+        {NEXT_STEP[juno.state] && (
+          <Text style={[js.body, { marginBottom: 12, fontWeight: '600' }]}>Next: {NEXT_STEP[juno.state]}</Text>
+        )}
         <View style={js.row}>
-          <Btn label="Start Juno" kind="primary" onPress={startJuno} disabled={!connected || juno.running} />
+          {!juno.running ? (
+            <Btn label="1. Start Juno" kind="primary" onPress={startJuno} disabled={!connected} />
+          ) : (
+            <Btn
+              label="2. ▶ Start dose now"
+              kind="primary"
+              onPress={() => junoCmd('start_dose', { dose })}
+              disabled={!connected || !juno.ready}
+              a11y="Start dose now"
+            />
+          )}
           <Btn label="Morning" onPress={() => setDose('morning')} selected={dose === 'morning'} />
           <Btn label="Bedtime" onPress={() => setDose('bedtime')} selected={dose === 'bedtime'} />
-          <Btn
-            label="Start dose now"
-            onPress={() => junoCmd('start_dose', { dose })}
-            disabled={!connected || !juno.running}
-          />
-          <Btn label="Stop" kind="danger" onPress={stopJuno} disabled={!connected} />
+          <Btn label="Stop Juno" kind="danger" onPress={stopJuno} disabled={!connected || !juno.running} />
         </View>
       </View>
 
@@ -128,9 +144,9 @@ export const JunoOperatorView: React.FC<Props> = ({
         </Text>
         <View style={js.row}>
           {['done', 'now', 'later', 'yes', 'no'].map((w) => (
-            <Btn key={w} label={`"${w}"`} onPress={() => junoCmd('input', { word: w })} disabled={!connected || !juno.running} />
+            <Btn key={w} label={`"${w}"`} onPress={() => junoCmd('input', { word: w })} disabled={!connected || !live} />
           ))}
-          <Btn label="Send caregiver alert" kind="danger" onPress={() => junoCmd('alert')} disabled={!connected || !juno.running} />
+          <Btn label="Send caregiver alert" kind="danger" onPress={() => junoCmd('alert')} disabled={!connected || !live} />
         </View>
       </View>
 
@@ -142,7 +158,7 @@ export const JunoOperatorView: React.FC<Props> = ({
         </Text>
         <View style={js.row}>
           {JUNO_GESTURES.map((g) => (
-            <Btn key={g.name} label={g.label} onPress={() => playGesture(g.name)} disabled={!connected || !juno.running} />
+            <Btn key={g.name} label={g.label} onPress={() => playGesture(g.name)} disabled={!connected || !live} />
           ))}
           <Btn label="Home" onPress={() => send({ command: 'calib_home' })} disabled={!connected || juno.running} />
         </View>
@@ -158,7 +174,7 @@ export const JunoOperatorView: React.FC<Props> = ({
               key={l.label}
               label={l.label}
               onPress={() => junoCmd('say', { text: l.text, gesture: l.gesture })}
-              disabled={!connected || !juno.running}
+              disabled={!connected || !live}
               a11y={`Say: ${l.text}`}
             />
           ))}
@@ -180,7 +196,7 @@ export const JunoOperatorView: React.FC<Props> = ({
                 setCustomLine('');
               }
             }}
-            disabled={!connected || !juno.running || !customLine.trim()}
+            disabled={!connected || !live || !customLine.trim()}
           />
         </View>
       </View>

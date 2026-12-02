@@ -227,7 +227,8 @@ class JunoStore:
         except Exception as e:
             print(f"[Juno] Could not save state: {e}", flush=True)
 
-    def record(self, dose: str, confirmed: bool, how: str, prompts: int, today: dt.date) -> tuple[dict, bool]:
+    def record(self, dose: str, confirmed: bool, how: str, prompts: int, today: dt.date,
+               when: Optional[dt.datetime] = None) -> tuple[dict, bool]:
         """Log a dose. Returns (entry, streak_increased)."""
         day = today.isoformat()
         increased = False
@@ -241,7 +242,7 @@ class JunoStore:
             self.streak = 0
             self.last_confirmed_day = None
         entry = {
-            "time": dt.datetime.now().isoformat(timespec="seconds"),
+            "time": (when or dt.datetime.now()).isoformat(timespec="seconds"),
             "dose": dose,
             "result": "confirmed" if confirmed else "not_confirmed",
             "mode": how,
@@ -270,13 +271,16 @@ class JunoBrain:
 
     def __init__(self, robot: Any, store: JunoStore, emit: Callable[[dict], None],
                  commands: "queue.Queue[dict]", clock: Callable[[], float] = time.monotonic,
-                 today: Callable[[], dt.date] = dt.date.today, listen_chunk: float = LISTEN_CHUNK):
+                 today: Optional[Callable[[], dt.date]] = None, listen_chunk: float = LISTEN_CHUNK):
         self.robot = robot
         self.store = store
         self.emit = emit
         self.commands = commands
         self.clock = clock
-        self.today = today
+        # The robot has no internet, so its clock can be weeks off. Every console
+        # command carries the laptop's local time; we keep the difference.
+        self.clock_offset = dt.timedelta(0)
+        self.today = today or (lambda: self.now().date())
         self.listen_chunk = listen_chunk
         self.state = "idle"
         self.prompts = 0
@@ -292,12 +296,25 @@ class JunoBrain:
     def t(self) -> dict[str, float]:
         return TIMINGS["demo" if self.store.config.get("demo_timing", True) else "real"]
 
+    def now(self) -> dt.datetime:
+        return dt.datetime.now() + self.clock_offset
+
+    def sync_clock(self, console_now: Any) -> None:
+        """Adopt the console laptop's local time (ISO string, no timezone)."""
+        try:
+            console = dt.datetime.fromisoformat(str(console_now)[:19])
+        except (TypeError, ValueError):
+            return
+        self.clock_offset = console - dt.datetime.now()
+
     def set_state(self, state: str) -> None:
         self.state = state
         self.emit({"type": "state", "state": state, "prompts": self.prompts, "dose": self.dose})
 
     def handle_command(self, cmd: dict) -> None:
         """Apply one operator command. Called between robot actions."""
+        if cmd.get("now"):
+            self.sync_clock(cmd["now"])
         action = cmd.get("action")
         if action == "input":
             word = str(cmd.get("word", "")).lower()
@@ -437,7 +454,7 @@ class JunoBrain:
             if photo:
                 self.emit({"type": "photo", "jpeg_b64": photo})
                 how = "photo"
-        entry, increased = self.store.record(dose, True, how, self.prompts, self.today())
+        entry, increased = self.store.record(dose, True, how, self.prompts, self.today(), self.now())
         self.set_state("celebrate")
         n = self.store.streak
         line = LINES["celebrate_same_day"] if not increased else (
@@ -450,7 +467,7 @@ class JunoBrain:
 
     def _alert(self, dose: str) -> dict:
         self.set_state("alerted")
-        entry, _ = self.store.record(dose, False, self.store.config.get("mode", "voice"), self.prompts, self.today())
+        entry, _ = self.store.record(dose, False, self.store.config.get("mode", "voice"), self.prompts, self.today(), self.now())
         when = "Bedtime" if dose == "bedtime" else "Morning"
         self.emit({"type": "alert", "time": entry["time"],
                    "message": f"{when} dose not confirmed after two calm prompts. Juno has gone quiet."})
@@ -463,7 +480,7 @@ class JunoBrain:
         """A scheduled dose whose time has come and hasn't run today."""
         if not self.store.config.get("auto_schedule"):
             return None
-        now = now or dt.datetime.now()
+        now = now or self.now()
         for dose, hhmm in self.store.config.get("dose_times", {}).items():
             try:
                 h, m = (int(x) for x in str(hhmm).split(":"))
@@ -475,6 +492,7 @@ class JunoBrain:
         return None
 
     def run_forever(self, max_doses: Optional[int] = None) -> None:
+        self.emit({"type": "ready"})
         self.emit_config()
         self.emit({"type": "streak", "streak": self.store.streak})
         self.set_state("waiting_window")

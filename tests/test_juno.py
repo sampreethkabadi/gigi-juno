@@ -291,7 +291,7 @@ class TestLoopAndSchedule(unittest.TestCase):
         brain, robot, _, events, commands = make(["now", "done"])
         commands.put({"action": "start_dose", "dose": "bedtime"})
         brain.run_forever(max_doses=1)
-        self.assertEqual(events[0]["type"], "config")
+        self.assertEqual(events[1]["type"], "config")
         self.assertEqual(states(events)[0], "waiting_window")
         self.assertEqual([e for e in events if e["type"] == "log"][0]["dose"], "bedtime")
 
@@ -309,6 +309,31 @@ class TestLoopAndSchedule(unittest.TestCase):
         brain, *_ = make()
         with self.assertRaises(juno.Stopped):
             brain.handle_command({"action": "stop"})
+
+
+class TestClock(unittest.TestCase):
+    def test_console_time_fixes_robot_clock(self):
+        # Robot clock is 48 days behind; the console's time must win for dates and log times.
+        clock = FakeClock()
+        robot = FakeRobot(clock, ["now", "done"])
+        store = juno.JunoStore(None)
+        events, q = [], queue.Queue()
+        brain = juno.JunoBrain(robot, store, events.append, q, clock=clock)
+        brain.handle_command({"action": "start_dose", "dose": "morning", "now": "2026-12-08T09:15:00"})
+        self.assertEqual(brain.today(), dt.date(2026, 12, 8))
+        entry = brain.run_dose("morning")
+        self.assertTrue(entry["time"].startswith("2026-12-08T09:1"), entry["time"])
+
+    def test_bad_console_time_is_ignored(self):
+        brain, *_ = make()
+        brain.handle_command({"action": "set", "now": "not a date"})
+        self.assertEqual(brain.clock_offset, dt.timedelta(0))
+
+    def test_ready_event_first(self):
+        brain, robot, _, events, commands = make(["now", "done"])
+        commands.put({"action": "start_dose"})
+        brain.run_forever(max_doses=1)
+        self.assertEqual(events[0], {"type": "ready"})
 
 
 class TestControlChannel(unittest.TestCase):
