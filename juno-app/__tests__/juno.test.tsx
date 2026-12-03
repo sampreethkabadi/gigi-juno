@@ -181,8 +181,42 @@ describe('Juno views', () => {
     expect(send.mock.calls[0][0].now).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
   });
 
-  test('operator Start sends run juno', () => {
+  test('Start asks first and only launches Juno if nobody answers', () => {
+    jest.useFakeTimers();
     const s = renderStore();
+    const send = jest.fn();
+    const mount = () => {
+      let tree: ReactTestRenderer.ReactTestRenderer;
+      act(() => {
+        tree = ReactTestRenderer.create(
+          <JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />
+        );
+      });
+      return tree!;
+    };
+    // 1) Juno is not running: hello, no answer, then run
+    let tree = mount();
+    act(() => tree.root.find((n) => n.props.accessibilityLabel === '1. Start Juno' && typeof n.props.onPress === 'function').props.onPress());
+    expect(send.mock.calls[0][0]).toEqual(expect.objectContaining({ command: 'juno', action: 'hello' }));
+    act(() => { jest.advanceTimersByTime(1600); });
+    expect(send.mock.calls[1][0]).toEqual({ command: 'run', name: 'juno' });
+
+    // 2) Juno already running (started at power-on): it answers, so no second launch
+    send.mockClear();
+    tree = mount();
+    act(() => tree.root.find((n) => n.props.accessibilityLabel === '1. Start Juno' && typeof n.props.onPress === 'function').props.onPress());
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'state', state: 'choose_face' }));
+    act(() => {
+      tree.update(<JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />);
+    });
+    act(() => { jest.advanceTimersByTime(1600); });
+    expect(send.mock.calls.map((c) => c[0].command)).toEqual(['juno']); // hello only, no 'run'
+    jest.useRealTimers();
+  });
+
+  test('while the child picks a face, the backup buttons are pup, cat, bear', () => {
+    const s = renderStore();
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'state', state: 'choose_face' }));
     const send = jest.fn();
     let tree: ReactTestRenderer.ReactTestRenderer;
     act(() => {
@@ -190,9 +224,10 @@ describe('Juno views', () => {
         <JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />
       );
     });
-    const btn = tree!.root.find((n) => n.props.accessibilityLabel === '1. Start Juno' && typeof n.props.onPress === 'function');
-    act(() => btn.props.onPress());
-    expect(send).toHaveBeenCalledWith({ command: 'run', name: 'juno' });
+    const b = tree!.root.findAll((n) => n.props.accessibilityLabel === '"bear"' && typeof n.props.onPress === 'function');
+    expect(b.length).toBeGreaterThan(0);
+    act(() => b[0].props.onPress());
+    expect(send.mock.calls[0][0]).toEqual(expect.objectContaining({ command: 'juno', action: 'input', word: 'bear' }));
   });
 
   test('Start dose now appears only when Juno is ready, and sends the laptop time', () => {

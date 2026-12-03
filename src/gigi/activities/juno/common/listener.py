@@ -28,8 +28,14 @@ GRAMMAR = [
     "done", "all done", "i'm done", "finished", "i did it", "i took it",
     "yes", "yeah", "yep", "okay", "ok",
     "now", "ready", "later", "not now", "wait", "no",
-    "pup", "puppy", "cat", "bear",
+    "pup", "puppy", "dog", "doggy", "cat", "kitty", "kitten", "bear", "teddy",
 ]
+
+# Words that are a complete answer by themselves: act on them as soon as Vosk's
+# running ("partial") guess contains them, instead of waiting for the child to
+# stop talking. That removes most of the delay.
+INSTANT = {"done", "finished", "did", "took", "yes", "yeah", "yep", "okay", "ok", "now", "ready",
+           "later", "wait", "pup", "puppy", "dog", "doggy", "cat", "kitty", "kitten", "bear", "teddy"}
 
 MODEL_DIR_NAMES = ("vosk-model-small-en-us-0.15", "vosk-model-small-en-us", "vosk-model-en-us-0.22-lgraph")
 TARGET_RATE = 16000
@@ -53,6 +59,7 @@ class KeywordListener:
         self.partial = ""
         self.running = False
         self.error: Optional[str] = None
+        self.missing_words: list[str] = []
         self._muted_until = 0.0
         self._muted = False
         self._thread: Optional[threading.Thread] = None
@@ -114,7 +121,14 @@ class KeywordListener:
         try:
             SetLogLevel(-1)
             model = Model(model_path)
-            rec = KaldiRecognizer(model, TARGET_RATE, json.dumps(GRAMMAR + ["[unk]"]))
+            grammar = GRAMMAR
+            try:  # drop phrases with words this model doesn't know (they'd never be heard)
+                known = lambda w: model.find_word(w) != -1  # noqa: E731
+                self.missing_words = sorted({w for ph in GRAMMAR for w in ph.split() if not known(w)})
+                grammar = [ph for ph in GRAMMAR if all(known(w) for w in ph.split())]
+            except Exception:
+                pass
+            rec = KaldiRecognizer(model, TARGET_RATE, json.dumps(grammar + ["[unk]"]))
             dev = sd.query_devices(self.mic_index, "input") if self.mic_index is not None else sd.query_devices(kind="input")
             native = int(dev.get("default_samplerate") or 48000)
             step = max(1, round(native / TARGET_RATE))
@@ -152,7 +166,14 @@ class KeywordListener:
                             print(f"[Juno] heard: {text}", flush=True)
                         self.phrases.put(text)
                 else:
-                    self.partial = json.loads(rec.PartialResult()).get("partial", "")
+                    self.partial = json.loads(rec.PartialResult()).get("partial", "").replace("[unk]", "").strip()
+                    words = self.partial.split()
+                    if words and words[-1] in INSTANT:
+                        if self.verbose:
+                            print(f"[Juno] heard (instant): {self.partial}", flush=True)
+                        self.phrases.put(self.partial)
+                        rec.Reset()  # start fresh so the same word isn't reported twice
+                        self.partial = ""
         except Exception as e:
             self.error = f"listener stopped: {e}"
         finally:
