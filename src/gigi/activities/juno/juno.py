@@ -425,6 +425,7 @@ class JunoBrain:
         self._start_requested: Optional[str] = None
         self._force_alert = False
         self.stopped = False
+        self.home_flag_path: Optional[Path] = None  # main() points this at <project>/.juno_home
         self.mic_status = {"type": "mic", "mode": getattr(robot, "listen_mode", "fallback"),
                            "detail": getattr(robot, "listen_detail", "")}
         if getattr(robot, "listen_chunk", None):
@@ -615,6 +616,8 @@ class JunoBrain:
             self.robot.say(LINES["face_none"])
 
     def home_flag(self) -> Optional[Path]:
+        if self.home_flag_path is not None:
+            return self.home_flag_path
         return self.store.folder / "home_activity" if self.store.folder else None
 
     def set_home(self, on: bool) -> None:
@@ -1108,6 +1111,8 @@ def main() -> None:
     start_control_listener(commands)
     robot = GigiAdapter(store.config.get("face", "pup"))
     brain = JunoBrain(robot, store, print_event, commands)
+    from gigi.core.config import PROJECT_ROOT
+    brain.home_flag_path = Path(PROJECT_ROOT) / ".juno_home"  # same file the daemon checks
     greet = "--no-greeting" not in sys.argv[1:]
     try:
         brain.run_forever(greet=greet)

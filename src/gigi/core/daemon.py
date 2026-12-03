@@ -1788,12 +1788,14 @@ def pregenerate_activity_speech(plan_data: dict[str, Any], activity_folder: str)
 # --- Juno (I440/540 Group 7) bridge ---
 # juno.py prints "JUNO_EVENT {json}" lines; the daemon relays them to the
 # connected app. The app's "juno" commands are passed to juno.py over UDP.
-JUNO_BRIDGE_VERSION = 2
+JUNO_BRIDGE_VERSION = 3
 JUNO_EVENT_PREFIX = "JUNO_EVENT "
 JUNO_CONTROL_PORT = int(os.environ.get("JUNO_CONTROL_PORT", "5011"))
 # When this file exists, Juno replaces alive_mode as the "home" activity that
 # runs at power-on and after any other activity ends. Delete it to go back.
-JUNO_HOME_FLAG = os.path.join(str(PROJECT_ROOT), "data", "juno", "home_activity")
+# It lives in the project root, which both the orangepi user (installer) and
+# root (this daemon and Juno) can write.
+JUNO_HOME_FLAG = os.path.join(str(PROJECT_ROOT), ".juno_home")
 
 
 def _juno_is_home() -> bool:

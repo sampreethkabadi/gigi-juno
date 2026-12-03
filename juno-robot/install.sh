@@ -27,7 +27,8 @@ for a in "$@"; do
     --no-home) HOME_ON=0 ;;
   esac
 done
-HOME_FLAG="$REPO/data/juno/home_activity"
+HOME_FLAG="$REPO/.juno_home"           # read by the daemon; writable by orangepi and root
+OLD_HOME_FLAG="$REPO/data/juno/home_activity"
 
 say()  { printf '%s\n' "$*"; }
 ok()   { printf '  [ok]   %s\n' "$*"; }
@@ -56,7 +57,7 @@ if [ "$MODE" = "--undo" ]; then
   [ -n "$LAST" ] || fail "No original (pre-Juno) daemon.py backup found in $BACKUP_ROOT."
   cp "$LAST/daemon.py" "$DAEMON"
   rm -rf "$JUNO_DIR"
-  rm -f "$HOME_FLAG"
+  rm -f "$HOME_FLAG" "$OLD_HOME_FLAG" 2>/dev/null || true
   ok "Restored daemon.py from $LAST and removed the Juno folder."
   say "Restart to apply: sudo reboot   (or: sudo systemctl restart gigi-bluetooth.service)"
   exit 0
@@ -72,33 +73,34 @@ else
   fail "daemon.py looks like the old Sep 28 version. The patch was made for the professor's Dec 1 daemon. Stop and send this output to Claude."
 fi
 
-# Daemon states: current (v2) / older Juno bridge (v1) / not patched yet.
-# For v1 we re-apply the full patch to the professor's ORIGINAL daemon.py
-# (kept in ~/juno_backups by the first install), never patch on top of v1.
-DAEMON_STATE="none"
+# The daemon must end up as exactly: professor's original daemon.py + our patch.
+# If it already has a Juno bridge (any version), rebuild from the ORIGINAL kept
+# in ~/juno_backups by the first install; never patch on top of an older patch.
 PATCH_BASE="$DAEMON"
-if grep -q "JUNO_BRIDGE_VERSION = 2" "$DAEMON"; then
-  DAEMON_STATE="current"
-  ok "Juno bridge in daemon.py is up to date"
-elif grep -q "JUNO_EVENT_PREFIX" "$DAEMON"; then
-  DAEMON_STATE="upgrade"
+if grep -q "JUNO_EVENT_PREFIX" "$DAEMON"; then
   ORIG=""
   for d in $(ls -1d "$BACKUP_ROOT"/*/ 2>/dev/null | sort -r); do
     if [ -f "$d/daemon.py" ] && ! grep -q "JUNO_EVENT_PREFIX" "$d/daemon.py"; then ORIG="$d/daemon.py"; break; fi
   done
-  [ -n "$ORIG" ] || fail "Older Juno bridge found, but no original daemon.py backup in $BACKUP_ROOT. Nothing was changed. Send this output to Claude."
+  [ -n "$ORIG" ] || fail "Juno bridge found, but no original daemon.py backup in $BACKUP_ROOT. Nothing was changed. Send this output to Claude."
   PATCH_BASE="$ORIG"
-  ok "Older Juno bridge found; will upgrade it using the original from $ORIG"
 fi
-if [ "$DAEMON_STATE" != "current" ]; then
-  TMP_D="$(mktemp)"
-  cp "$PATCH_BASE" "$TMP_D"
-  if patch --silent "$TMP_D" < "$HERE/daemon_juno.patch" >/dev/null 2>&1 && "$PY" -m py_compile "$TMP_D" 2>/dev/null; then
-    ok "Juno patch fits cleanly"
-  else
-    rm -f "$TMP_D"
-    fail "Juno patch does NOT fit this daemon.py (the professor's version differs). Nothing was changed. Send this output to Claude."
-  fi
+TMP_D="$(mktemp)"
+cp "$PATCH_BASE" "$TMP_D"
+if ! { patch --silent "$TMP_D" < "$HERE/daemon_juno.patch" >/dev/null 2>&1 && "$PY" -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$TMP_D" 2>/dev/null; }; then
+  rm -f "$TMP_D"
+  fail "Juno patch does NOT fit this daemon.py (the professor's version differs). Nothing was changed. Send this output to Claude."
+fi
+if cmp -s "$TMP_D" "$DAEMON"; then
+  DAEMON_STATE="current"
+  rm -f "$TMP_D"
+  ok "daemon.py already has this Juno bridge"
+elif [ "$PATCH_BASE" = "$DAEMON" ]; then
+  DAEMON_STATE="new"
+  ok "Juno patch fits cleanly"
+else
+  DAEMON_STATE="upgrade"
+  ok "Juno bridge will be updated (rebuilt from the original in $PATCH_BASE)"
 fi
 
 if [ "$HOME_ON" = "1" ]; then ok "Juno will be the power-on activity (instead of Gigi's alive mode)"; else ok "Power-on activity unchanged (--no-home)"; fi
@@ -118,28 +120,38 @@ cp "$DAEMON" "$BK/daemon.py"
 [ -d "$JUNO_DIR" ] && cp -r "$JUNO_DIR" "$BK/juno_old"
 say "-- Backup saved to $BK"
 
+# 1) Juno files (a new folder, nothing of the professor's)
+mkdir -p "$JUNO_DIR/common"
+cp "$SRC_JUNO/juno.py" "$SRC_JUNO/__init__.py" "$JUNO_DIR/"
+cp "$SRC_JUNO/common/faces.py" "$SRC_JUNO/common/listener.py" "$SRC_JUNO/common/sip.py" "$SRC_JUNO/common/__init__.py" "$JUNO_DIR/common/"
+ok "Copied Juno routine to $JUNO_DIR"
+
+# 2) daemon (only after the Juno files are in place)
 if [ "$DAEMON_STATE" != "current" ]; then
   cp "$TMP_D" "$DAEMON"
   rm -f "$TMP_D"
   ok "Patched daemon.py ($DAEMON_STATE)"
 fi
-if [ "$HOME_ON" = "1" ]; then
-  mkdir -p "$(dirname "$HOME_FLAG")"
-  echo juno > "$HOME_FLAG"
-  ok "Juno set as the power-on activity"
-fi
 
-mkdir -p "$JUNO_DIR"
-cp "$SRC_JUNO/juno.py" "$SRC_JUNO/__init__.py" "$JUNO_DIR/"
-mkdir -p "$JUNO_DIR/common"
-cp "$SRC_JUNO/common/faces.py" "$SRC_JUNO/common/listener.py" "$SRC_JUNO/common/sip.py" "$SRC_JUNO/common/__init__.py" "$JUNO_DIR/common/"
-ok "Copied Juno routine to $JUNO_DIR"
+# Syntax check that only reads (py_compile would try to write root-owned __pycache__ folders).
+syntax_ok() { "$PY" -c 'import ast, sys
+for f in sys.argv[1:]:
+    ast.parse(open(f, encoding="utf-8").read(), f)' "$@" 2>/dev/null; }
 
-if "$PY" -m py_compile "$DAEMON" "$JUNO_DIR/juno.py" "$JUNO_DIR"/common/*.py; then
+if syntax_ok "$DAEMON" "$JUNO_DIR/juno.py" "$JUNO_DIR"/common/*.py; then
   ok "Python syntax check passed"
 else
   cp "$BK/daemon.py" "$DAEMON"
   fail "Syntax check failed. daemon.py was restored from the backup."
+fi
+
+# 3) power-on choice (never fatal)
+if [ "$HOME_ON" = "1" ]; then
+  if echo juno > "$HOME_FLAG" 2>/dev/null; then
+    ok "Juno set as the power-on activity"
+  else
+    warn "Could not write $HOME_FLAG. Pick 'Start Juno' under Operator > Settings after the reboot instead."
+  fi
 fi
 
 say ""
