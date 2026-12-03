@@ -241,6 +241,9 @@ def classify(text: str) -> Optional[str]:
     words = set(re.findall(r"[a-z']+", t))
     if not words:
         return None
+    if re.search(r"\bnot(\s+\w+)?\s+(done|finished)\b", t) or "not yet" in t \
+            or words & {"didn't", "didnt", "haven't", "havent"}:
+        return None  # never let a "not done" count as done
     if words & {"done", "finished", "finish", "did", "took"} or "all done" in t:
         return "done"
     if "not now" in t or words & {"later", "wait", "after", "no"}:
@@ -259,6 +262,8 @@ def classify(text: str) -> Optional[str]:
 
 
 YES_AFTER_S = 3.0  # a "yes" right after "Your turn!" is agreement, not "I finished"
+DONE_AFTER_S = 1.5  # ignore "done" right after Juno says "...then say done" (its own echo)
+MIC_REPORT_S = 2.0  # how often the website's mic meter is updated while listening
 
 
 def resolve(word: Optional[str], wanted: set[str], yes_means_done: bool = True) -> Optional[str]:
@@ -658,6 +663,13 @@ class JunoBrain:
         except Exception as e:
             self.emit({"type": "error", "message": f"Could not change the power-on setting: {e}"})
 
+    def emit_mic(self) -> None:
+        """Mic status for the website: mode, live level, last words heard."""
+        info = self._r("mic_info")
+        if isinstance(info, dict):
+            self.mic_status = {"type": "mic", **info}
+        self.emit(dict(self.mic_status))
+
     def emit_config(self) -> None:
         c = self.store.config
         f = self.home_flag()
@@ -666,13 +678,15 @@ class JunoBrain:
                    "home": bool(f and f.exists())})
 
     def wait_for(self, wanted: set[str], seconds: float, listen: bool = True, sip: bool = False,
-                 countdown: Optional[str] = None, yes_after: float = 0.0) -> tuple[Optional[str], bool]:
+                 countdown: Optional[str] = None, yes_after: float = 0.0,
+                 done_after: float = 0.0) -> tuple[Optional[str], bool]:
         """Wait until one of ``wanted`` is heard, pressed by the operator, or
         (with ``sip``) the camera sees a sip. Returns (word or "sip" or None,
         came_from_operator). ``countdown`` shows "<text>  0:15" on the screen.
         """
         start = self.clock()
         deadline = start + seconds
+        next_mic = start
         self._pending_word = None
         self._pending_from_operator = False
         self._r("listening", True)
@@ -686,17 +700,23 @@ class JunoBrain:
                     return pw, self._pending_from_operator
                 if sip and self._r("sip_seen"):
                     return "sip", False
+                if self.clock() >= next_mic:
+                    self.emit_mic()
+                    next_mic = self.clock() + MIC_REPORT_S
                 left = max(0.0, deadline - self.clock())
                 if countdown:
                     self.card(f"{countdown}\n{int(left) // 60}:{int(left) % 60:02d}")
-                chunk = min(self.listen_chunk, left)
+                chunk = min(getattr(self.robot, "listen_chunk", None) or self.listen_chunk, left)
                 if chunk <= 0:
                     break
                 heard = self.robot.listen(chunk) if listen else (self.robot.idle(chunk) or "")
                 word = classify(heard)
                 if heard:
                     self.emit({"type": "heard", "word": word or "", "text": heard[:80]})
-                word = resolve(word, wanted, yes_means_done=self.clock() - start >= yes_after)
+                elapsed = self.clock() - start
+                word = resolve(word, wanted, yes_means_done=elapsed >= yes_after)
+                if word == "done" and elapsed < done_after:
+                    word = None  # probably Juno hearing its own "...say done"
                 if word:
                     return word, False
             self.drain_commands()
@@ -758,7 +778,7 @@ class JunoBrain:
             try:
                 # 4. Wait for the sip (camera) or "done"/"yes" (voice)
                 word, op = self.wait_for({"done"}, self.t["confirm"], sip=watching, countdown="Your turn!",
-                                         yes_after=YES_AFTER_S)
+                                         yes_after=YES_AFTER_S, done_after=DONE_AFTER_S)
                 if not word and not self._force_alert:
                     # 5. One silent prompt on the screen (prompt 2). No voice.
                     self.prompts = 2
@@ -926,14 +946,16 @@ class GigiAdapter:
         from gigi.core.config import RESOURCES_DIR
         from gigi.activities.juno.common.listener import KeywordListener
         mic = getattr(getattr(self.gigi, "hearing", None), "mic_index", None)
-        self.listener = KeywordListener(str(RESOURCES_DIR), mic_index=mic)
+        self.listener = KeywordListener(str(RESOURCES_DIR), mic_index=mic, verbose=True)  # words go to the robot log
+        self._last_restart = 0.0
         if self.listener.start():
             self.listen_mode, self.listen_chunk = "keywords", 1.0
             self.listen_detail = "Always-on keyword listening (Vosk)"
         else:
             self.listen_mode, self.listen_chunk = "fallback", LISTEN_CHUNK
             self.listen_detail = f"Using Gigi's normal listening ({self.listener.error})"
-            self.listener = None
+            if "not available" in (self.listener.error or "") or "no Vosk" in (self.listener.error or ""):
+                self.listener = None  # can never work on this robot
         print(f"[Juno] Microphone: {self.listen_detail}", flush=True)
 
     def say(self, text: str, gesture: Optional[str] = None) -> None:
@@ -966,8 +988,34 @@ class GigiAdapter:
         except Exception as e:
             print(f"[Juno] Face swap failed ({e}); it will apply on next start.", flush=True)
 
+    def _keywords_ok(self) -> bool:
+        """True when the always-on listener is running; restarts it if it stopped."""
+        L = self.listener
+        if not L:
+            return False
+        if not L.running and time.monotonic() - self._last_restart > 10:
+            self._last_restart = time.monotonic()
+            if L.ensure_running():
+                print("[Juno] Microphone listener restarted.", flush=True)
+            else:
+                print(f"[Juno] Microphone listener still down: {L.error}", flush=True)
+        if L.running:
+            self.listen_mode, self.listen_chunk = "keywords", 1.0
+            self.listen_detail = "Always-on keyword listening (Vosk)"
+        else:
+            self.listen_mode, self.listen_chunk = "fallback", LISTEN_CHUNK
+            self.listen_detail = f"Using Gigi's normal listening ({L.error})"
+        return L.running
+
+    def mic_info(self) -> dict:
+        L = self.listener
+        ok = self._keywords_ok()
+        return {"mode": "keywords" if ok else "fallback", "detail": self.listen_detail,
+                "level": round(float(L.level), 3) if L else None,
+                "last": (L.last_text if L else ""), "missing": (L.missing_words if L else [])}
+
     def listen(self, seconds: float) -> str:
-        if self.listener and self.listener.running:
+        if self._keywords_ok():
             # Keep the face animating while we wait for a word.
             end = time.monotonic() + seconds
             while time.monotonic() < end:

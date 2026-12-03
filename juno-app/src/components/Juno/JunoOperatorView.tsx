@@ -132,11 +132,34 @@ export const JunoOperatorView: React.FC<Props> = ({
           <Text style={js.note}>
             Prompts used: {juno.prompts} of 2{juno.lastHeard ? `  ·  Last heard: "${juno.lastHeard}"` : ''}
           </Text>
-          {juno.mic && (
-            <Text style={[js.note, { color: juno.mic.mode === 'keywords' ? C.good : C.warn }]}>
+        </View>
+        {juno.mic && (
+          <View style={[js.row, { marginBottom: 12 }]}>
+            <Text style={[js.note, { color: juno.mic.mode === 'keywords' ? C.good : C.warn, fontWeight: '600' }]}>
               Mic: {juno.mic.mode === 'keywords' ? 'always-on keyword listening' : 'fallback listening'}
             </Text>
-          )}
+            {juno.mic.level !== null && (
+              <View
+                accessibilityLabel={`Microphone level ${Math.round((juno.mic.level || 0) * 100)} percent`}
+                style={{ width: 120, height: 8, borderRadius: 4, backgroundColor: C.soft, overflow: 'hidden' }}
+              >
+                <View
+                  style={{
+                    width: `${Math.min(100, Math.round(Math.sqrt(juno.mic.level || 0) * 100))}%`,
+                    height: 8,
+                    backgroundColor: (juno.mic.level || 0) < 0.01 ? C.bad : C.good,
+                  }}
+                />
+              </View>
+            )}
+            {juno.mic.last ? <Text style={js.note}>Mic last heard: "{juno.mic.last}"</Text> : null}
+            {juno.mic.mode !== 'keywords' && juno.mic.detail ? <Text style={[js.note, { color: C.warn }]}>{juno.mic.detail}</Text> : null}
+            {juno.mic.missing.length > 0 && (
+              <Text style={[js.note, { color: C.warn }]}>Words the model doesn't know: {juno.mic.missing.join(', ')}</Text>
+            )}
+          </View>
+        )}
+        <View>
         </View>
         {NEXT_STEP[juno.state] && (
           <Text style={[js.body, { marginBottom: 12, fontWeight: '600' }]}>Next: {NEXT_STEP[juno.state]}</Text>

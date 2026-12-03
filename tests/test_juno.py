@@ -553,6 +553,55 @@ class TestSipTracker(unittest.TestCase):
         self.assertFalse(self.run_seq([(i * 0.1, None, [self.MOUTH]) for i in range(30)]))
 
 
+class TestMicSafety(unittest.TestCase):
+    """Lessons from feeding real speech through the real Vosk model (Dec 2)."""
+
+    def test_not_done_is_not_done(self):
+        for t in ("not done", "not quite done", "I'm not done yet", "not yet", "I didn't"):
+            self.assertIsNone(juno.classify(t), t)
+
+    def test_done_words_never_react_instantly(self):
+        # Instant (mid-sentence) reaction is only for low-risk words.
+        for w in ("done", "finished", "did", "took", "yes", "yeah", "okay"):
+            self.assertNotIn(w, listenmod.INSTANT)
+        for w in ("now", "later", "pup", "cat", "bear"):
+            self.assertIn(w, listenmod.INSTANT)
+
+    def test_confidence_is_all_or_nothing(self):
+        f = listenmod.KeywordListener._confident_text
+        sure = {"result": [{"word": "[unk]", "conf": 1.0}, {"word": "done", "conf": 1.0}]}
+        shaky = {"result": [{"word": "i'm", "conf": 0.48}, {"word": "done", "conf": 0.9}]}
+        self.assertEqual(f(sure), "done")
+        self.assertEqual(f(shaky), "")  # dropping just "i'm" would invent a "done"
+        self.assertEqual(f({"text": "not now"}), "not now")  # older Vosk without word details
+
+    def test_downsampling_filter(self):
+        import numpy as np
+        taps = listenmod.lowpass_taps(3)
+        self.assertAlmostEqual(float(taps.sum()), 1.0, places=5)
+        t = np.arange(4800) / 48000
+        hiss = np.sin(2 * np.pi * 12000 * t)  # above 8 kHz: must not fold into speech range
+        out = np.convolve(hiss, taps, mode="valid")[::3]
+        self.assertLess(float(np.abs(out).max()), 0.05)
+
+    def test_echo_of_say_done_is_ignored(self):
+        # "done" heard in the first 1.5 s after "...then say done" is Juno's own echo.
+        brain, robot, _, _, _ = make(["now", "done"])
+        brain.listen_chunk = 1.0
+        entry = brain.run_dose("morning")
+        self.assertEqual(entry["result"], "not_confirmed")
+        brain, robot, _, _, _ = make(["now", "", "done"])
+        brain.listen_chunk = 1.0
+        self.assertEqual(brain.run_dose("morning")["result"], "confirmed")
+
+    def test_mic_status_reported_while_listening(self):
+        brain, robot, _, events, _ = make(["now", "", "done"])
+        robot.mic_info = lambda: {"mode": "keywords", "detail": "x", "level": 0.2, "last": "now", "missing": []}
+        brain.run_dose("morning")
+        mics = [e for e in events if e["type"] == "mic"]
+        self.assertTrue(mics and mics[-1]["level"] == 0.2)
+
+
 class TestListenerGrammar(unittest.TestCase):
     def test_every_grammar_phrase_means_something(self):
         for phrase in listenmod.GRAMMAR:
