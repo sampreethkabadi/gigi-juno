@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Image, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { ConnectionStatus } from '../../types';
 import { JUNO_GESTURES, JUNO_LINES, JunoFace, NEXT_STEP, STATE_LABELS } from './junoProtocol';
@@ -73,9 +73,21 @@ export const JunoOperatorView: React.FC<Props> = ({
     if (live) junoCmd('gesture', { name });
   };
 
-  // The robot answers with 'starting' (or an error if the Juno activity isn't
-  // installed yet); the store switches state only on that answer.
-  const startJuno = () => send({ command: 'run', name: 'juno' });
+  // Juno usually starts by itself at power-on. Ask first ("hello"); only if no
+  // Juno answers do we launch it, so pressing Start never restarts a running Juno.
+  const latest = useRef(juno);
+  latest.current = juno;
+  const startTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (startTimer.current) clearTimeout(startTimer.current);
+  }, []);
+  const startJuno = () => {
+    send({ command: 'juno', action: 'hello', now: localNow() });
+    if (startTimer.current) clearTimeout(startTimer.current);
+    startTimer.current = setTimeout(() => {
+      if (!latest.current.running) send({ command: 'run', name: 'juno' });
+    }, 1500);
+  };
   const stopJuno = () => {
     send({ command: 'stop' });
     juno.setLocalState('stopped');
@@ -154,7 +166,7 @@ export const JunoOperatorView: React.FC<Props> = ({
           Use if Juno doesn't hear the word. It is logged as operator-confirmed.
         </Text>
         <View style={js.row}>
-          {['done', 'yes', 'now', 'later'].map((w) => (
+          {(juno.state === 'choose_face' ? ['pup', 'cat', 'bear'] : ['done', 'yes', 'now', 'later']).map((w) => (
             <Btn key={w} label={`"${w}"`} onPress={() => junoCmd('input', { word: w })} disabled={!connected || !live} />
           ))}
           <Btn label="Send caregiver alert" kind="danger" onPress={() => junoCmd('alert')} disabled={!connected || !live} />

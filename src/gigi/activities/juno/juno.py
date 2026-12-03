@@ -67,13 +67,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "demo_timing": True,
     "dose_times": {"morning": "08:00", "bedtime": "20:00"},
     "auto_schedule": False,  # demo: start doses from the console only
+    "ask_face_on_boot": True,  # at power-on, the child picks pup / cat / bear
     "child_name": "",
 }
 
 FACES = ("pup", "cat", "bear")  # drawn by common/faces.py as juno_pup / juno_cat / juno_bear
 
 LINES = {
-    "boot": "Hi! I'm Juno.",
+    "boot": "Hi{name}! I'm Juno.",
     "greet_morning": "Good morning{name}! It's medicine time.",
     "greet_bedtime": "Good evening{name}! It's medicine time.",
     "choose": "Do you want to take it now, or after your last bite?",
@@ -84,11 +85,12 @@ LINES = {
     "your_turn": "Your turn! Take your medicine, then say done.",
     "your_turn_camera": "Your turn! Take your medicine. I'll watch for your sip.",
     "saw_sip": "I saw you take it!",
-    "celebrate_1": "High five! That's one day in a row.",
-    "celebrate_n": "High five! That's {n} days in a row.",
-    "celebrate_same_day": "High five! Great job.",
+    "celebrate_1": "High five{name}! That's one day in a row.",
+    "celebrate_n": "High five{name}! That's {n} days in a row.",
+    "celebrate_same_day": "High five{name}! Great job.",
     "photo": "Hold still for one picture.",
     "ask_face": "Which face do you want today? Pup, cat, or bear?",
+    "ask_face_boot": "Pick my face for today! Pup, cat, or bear?",
     "face_pup": "Woof! I'm a pup now.",
     "face_cat": "Meow! I'm a cat now.",
     "face_bear": "Hi! I'm a bear now.",
@@ -247,8 +249,11 @@ def classify(text: str) -> Optional[str]:
         return "yes"
     if words & {"now", "ready"}:
         return "now"
-    for face in ("pup", "cat", "bear"):
-        if face in words or (face == "pup" and "puppy" in words):
+    face_words = {"pup": {"pup", "puppy", "dog", "doggy", "doggie"},
+                  "cat": {"cat", "kitty", "kitten"},
+                  "bear": {"bear", "teddy"}}
+    for face, names in face_words.items():
+        if words & names:
             return face
     return None
 
@@ -455,6 +460,11 @@ class JunoBrain:
     def card(self, text: Optional[str]) -> None:
         self._r("card", text)
 
+    def name_part(self) -> str:
+        """", Maya" when a child's name is set, else "" (for "Hi{name}!")."""
+        name = (self.store.config.get("child_name") or "").strip()
+        return f", {name}" if name else ""
+
     def set_state(self, state: str) -> None:
         self.state = state
         self.emit({"type": "state", "state": state, "prompts": self.prompts, "dose": self.dose})
@@ -482,10 +492,12 @@ class JunoBrain:
             if cmd.get("mode") in ("voice", "photo"):
                 self.store.config["mode"] = cmd["mode"]
                 changed = True
-            if cmd.get("face") in FACES and cmd["face"] != self.store.config.get("face"):
-                self.store.config["face"] = cmd["face"]
-                self.robot.set_face(cmd["face"])
-                changed = True
+            if cmd.get("face") in FACES:
+                self._pending_word, self._pending_from_operator = cmd["face"], True  # answers "Pup, cat, or bear?"
+                if cmd["face"] != self.store.config.get("face"):
+                    self.store.config["face"] = cmd["face"]
+                    self.robot.set_face(cmd["face"])
+                    changed = True
             if isinstance(cmd.get("demo_timing"), bool):
                 self.store.config["demo_timing"] = cmd["demo_timing"]
                 changed = True
@@ -501,8 +513,10 @@ class JunoBrain:
         elif action == "hello":
             # A console just connected (maybe after Juno started at power-on):
             # send everything it needs to show the current picture.
-            self.emit({"type": "ready"} if self.state in ("waiting_window", "done") else
-                      {"type": "state", "state": self.state, "prompts": self.prompts, "dose": self.dose})
+            if self.state in ("waiting_window", "done", "idle"):
+                self.emit({"type": "ready"})
+            else:
+                self.emit({"type": "state", "state": self.state, "prompts": self.prompts, "dose": self.dose})
             self.emit_config()
             self.emit_gestures()
             self.emit({"type": "streak", "streak": self.store.streak})
@@ -602,18 +616,28 @@ class JunoBrain:
     def emit_gestures(self) -> None:
         self.emit({"type": "gestures", "defs": JUNO_GESTURE_DEFS, "defaults": DEFAULT_GESTURE_DEFS})
 
-    def ask_face(self) -> None:
-        """Feature 4: the child picks Juno's face by saying its name."""
-        self.robot.say(LINES["ask_face"])
-        word, _ = self.wait_for(set(FACES), self.t["choose"])
+    def ask_face(self, boot: bool = False) -> Optional[str]:
+        """Feature 4: the child picks Juno's face by saying its name.
+
+        Juno asks with its face visible, then shows the three faces side by
+        side while it listens. The operator's face buttons also count.
+        """
+        self.robot.say(LINES["ask_face_boot" if boot else "ask_face"])
+        self._r("picker", True)
+        try:
+            word, _ = self.wait_for(set(FACES), self.t["choose"] + 5)
+        finally:
+            self._r("picker", False)
         if word in FACES:
-            self.store.config["face"] = word
-            self.store.save()
-            self.robot.set_face(word)
+            if word != self.store.config.get("face"):
+                self.store.config["face"] = word
+                self.store.save()
+                self.robot.set_face(word)
             self.emit_config()
             self.robot.say(LINES[f"face_{word}"], "juno_high_five")
-        else:
-            self.robot.say(LINES["face_none"])
+            return word
+        self.robot.say(LINES["face_none"])
+        return None
 
     def home_flag(self) -> Optional[Path]:
         if self.home_flag_path is not None:
@@ -690,14 +714,13 @@ class JunoBrain:
         self.dose = dose
         self.prompts = 0
         self._force_alert = False
-        name = (self.store.config.get("child_name") or "").strip()
         camera = self.store.config.get("mode") == "photo"
 
         # 1. Greet
         self.set_state("greet")
         self.card(CARDS["greet"])
         line = LINES["greet_bedtime" if dose == "bedtime" else "greet_morning"]
-        self.robot.say(line.format(name=f", {name}" if name else ""), "juno_hello")
+        self.robot.say(line.format(name=self.name_part()), "juno_hello")
 
         # 2. Offer a choice. "Later" waits once and offers again; it is not ignoring.
         self.set_state("choose")
@@ -730,7 +753,6 @@ class JunoBrain:
             if camera and not watching:
                 self.emit({"type": "error", "message": "Camera check unavailable; using voice instead."})
             self.robot.say(LINES["your_turn_camera" if watching else "your_turn"], "juno_point")
-            self.robot.gesture("juno_wait")
 
             op = False
             try:
@@ -775,11 +797,12 @@ class JunoBrain:
             self.store.save()
         self.set_state("celebrate")
         n = self.store.streak
-        self.card(f"Day {n} in a row!\n" + " ".join(["*"] * min(n, 7)) if increased else "Great job!")
-        line = LINES["celebrate_same_day"] if not increased else (
-            LINES["celebrate_1"] if n == 1 else LINES["celebrate_n"].format(n=n))
-        self.robot.say(line, "juno_high_five")
         self.card(None)
+        # Confetti screen: "You did it, Maya!", streak stars, and the child's photo in camera mode.
+        self._r("celebrate", (self.store.config.get("child_name") or "").strip(), n, bool(photo))
+        line = LINES["celebrate_same_day"] if not increased else (
+            LINES["celebrate_1"] if n == 1 else LINES["celebrate_n"])
+        self.robot.say(line.format(name=self.name_part(), n=n), "juno_high_five")
         self.emit({"type": "streak", "streak": n})
         self.emit({"type": "log", **entry})
         self.emit(self.store.supply_summary(self.today()))
@@ -814,8 +837,12 @@ class JunoBrain:
         return None
 
     def run_forever(self, max_doses: Optional[int] = None, greet: bool = False) -> None:
+        self.set_state("greet")  # running from the first moment: the console must never offer "Start Juno"
         if greet:
-            self.robot.say(LINES["boot"], "juno_hello")
+            self.robot.say(LINES["boot"].format(name=self.name_part()), "juno_hello")
+            if self.store.config.get("ask_face_on_boot", True):
+                self.set_state("choose_face")
+                self.ask_face(boot=True)
         self.emit(dict(self.mic_status))
         self.emit({"type": "ready"})
         self.emit_config()
@@ -825,6 +852,9 @@ class JunoBrain:
         self.set_state("waiting_window")
         doses = 0
         while not self.stopped:
+            if max_doses is not None and doses >= max_doses:
+                self.drain_commands()  # tests: answer anything queued, then stop
+                return
             self.drain_commands()
             dose = self._start_requested or self.due_dose()
             if dose:
@@ -882,6 +912,9 @@ class GigiAdapter:
             print(f"[Juno] Drew {len(written)} face frames.", flush=True)
         faces.register_characters()
         face = face if face in FACES else "pup"
+        self.face_animal = face
+        self._picker_img = None
+        self._last_photo_frame = None
         self.gigi = Character(character_name=f"juno_{face}", activity="juno")
         self.gigi.show_camera_feed = False
         # Privacy (design plan 3.7): Juno only needs presence, never identity.
@@ -927,6 +960,8 @@ class GigiAdapter:
             from gigi.expression.face_definitions import CHARACTERS
             f.character = CHARACTERS[f"juno_{face}"]
             f.initialize_character(save=True)
+            self.face_animal = face
+            f.display_image_file(None)  # redraw now with the new face
             self.gigi._cv_wait(0.2)
         except Exception as e:
             print(f"[Juno] Face swap failed ({e}); it will apply on next start.", flush=True)
@@ -970,6 +1005,47 @@ class GigiAdapter:
         if f is not None:
             f.feedback_state = "listening" if on else None
             self._refresh()
+
+    # ---- full-screen moments: face picker and celebration ----
+    def _show_image(self, img) -> None:
+        f = self.gigi.face
+        f.show_face = False  # pause blinking/talking animation while our picture is up
+        f.display_face(img)
+        self.gigi._cv_wait(0.01)
+
+    def _restore_face(self) -> None:
+        f = self.gigi.face
+        f.overlay_text = None
+        f.display_image_file(None)  # back to the animated face
+        self.gigi._cv_wait(0.01)
+
+    def picker(self, on: bool) -> None:
+        try:
+            if on:
+                if self._picker_img is None:
+                    from gigi.activities.juno.common import celebrate, faces
+                    self._picker_img = celebrate.picker_image(faces)
+                self._show_image(self._picker_img)
+            else:
+                self._restore_face()
+        except Exception as e:
+            print(f"[Juno] Face picker screen failed: {e}", flush=True)
+
+    def celebrate(self, name: str, streak: int, with_photo: bool) -> None:
+        try:
+            from gigi.activities.juno.common import celebrate, faces
+            photo = self._last_photo_frame if with_photo else None
+            smile = None if photo is not None else faces.draw_frame(self.face_animal, 9)
+            c = celebrate.Celebration(name=name, streak=streak, photo_bgr=photo, smile_rgb=smile)
+            for i in range(c.n_frames):
+                self._show_image(c.frame(i))
+                self.gigi._cv_wait(1.0 / c.fps)
+            self.gigi._cv_wait(0.6)  # hold the final card a moment
+        except Exception as e:
+            print(f"[Juno] Celebration screen failed: {e}", flush=True)
+        finally:
+            self._last_photo_frame = None
+            self._restore_face()
 
     # ---- sip check (camera mode only) ----
     def _start_camera(self) -> bool:
@@ -1055,6 +1131,7 @@ class GigiAdapter:
                     time.sleep(0.1)
             if frame is None:
                 return None
+            self._last_photo_frame = frame.copy()  # shown on the celebration screen
             h, w = frame.shape[:2]
             frame = cv2.resize(frame, (320, int(320 * h / w)))
             ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 60])

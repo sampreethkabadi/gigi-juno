@@ -29,6 +29,7 @@
 export type JunoState =
   | 'idle'
   | 'loading'
+  | 'choose_face'
   | 'waiting_window'
   | 'greet'
   | 'choose'
@@ -124,6 +125,7 @@ export const JUNO_LINES: { label: string; text: string; gesture?: string }[] = [
 export const STATE_LABELS: Record<JunoState, string> = {
   idle: 'Not running',
   loading: 'Loading Juno on the robot (about 30 s)…',
+  choose_face: 'Child is picking a face',
   waiting_window: 'Ready: waiting for a dose',
   greet: 'Greeting the child',
   choose: 'Offering a choice',
@@ -140,6 +142,7 @@ export const STATE_LABELS: Record<JunoState, string> = {
 // What the operator (or child) should do next, per step.
 export const NEXT_STEP: Partial<Record<JunoState, string>> = {
   loading: 'Wait for Juno to finish loading.',
+  choose_face: 'Child says "pup", "cat" or "bear". If Juno misses it, press the face below.',
   waiting_window: 'Press "Start dose now" to begin the routine.',
   greet: 'Juno is greeting the child.',
   choose: 'Child says "now" or "later". If Juno misses it, press the word below.',

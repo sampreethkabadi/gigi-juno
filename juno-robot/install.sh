@@ -123,7 +123,7 @@ say "-- Backup saved to $BK"
 # 1) Juno files (a new folder, nothing of the professor's)
 mkdir -p "$JUNO_DIR/common"
 cp "$SRC_JUNO/juno.py" "$SRC_JUNO/__init__.py" "$JUNO_DIR/"
-cp "$SRC_JUNO/common/faces.py" "$SRC_JUNO/common/listener.py" "$SRC_JUNO/common/sip.py" "$SRC_JUNO/common/__init__.py" "$JUNO_DIR/common/"
+cp "$SRC_JUNO"/common/*.py "$JUNO_DIR/common/"
 ok "Copied Juno routine to $JUNO_DIR"
 
 # 2) daemon (only after the Juno files are in place)

@@ -289,7 +289,7 @@ class TestStreak(unittest.TestCase):
                 brain, robot, store, _, _ = make(["now", "done"], today=day, store_dir=d)
                 brain.run_dose("morning")
                 self.assertEqual(store.streak, i + 1)
-            self.assertIn(juno.LINES["celebrate_n"].format(n=3), robot.said)
+            self.assertIn(juno.LINES["celebrate_n"].format(name="", n=3), robot.said)
 
     def test_second_dose_same_day_does_not_double_count(self):
         with tempfile.TemporaryDirectory() as d:
@@ -297,7 +297,7 @@ class TestStreak(unittest.TestCase):
             brain, robot, store, _, _ = make(["now", "done"], store_dir=d)
             brain.run_dose("bedtime")
             self.assertEqual(store.streak, 1)
-            self.assertIn(juno.LINES["celebrate_same_day"], robot.said)
+            self.assertIn(juno.LINES["celebrate_same_day"].format(name=""), robot.said)
 
     def test_gap_resets_and_miss_resets(self):
         with tempfile.TemporaryDirectory() as d:
@@ -321,8 +321,8 @@ class TestLoopAndSchedule(unittest.TestCase):
         brain, robot, _, events, commands = make(["now", "done"])
         commands.put({"action": "start_dose", "dose": "bedtime"})
         brain.run_forever(max_doses=1)
-        self.assertEqual(events[2]["type"], "config")
-        self.assertEqual(states(events)[0], "waiting_window")
+        self.assertEqual(events[3]["type"], "config")
+        self.assertEqual(states(events)[:2], ["greet", "waiting_window"])
         self.assertEqual([e for e in events if e["type"] == "log"][0]["dose"], "bedtime")
 
     def test_schedule_off_by_default(self):
@@ -457,8 +457,9 @@ class TestClock(unittest.TestCase):
         brain, robot, _, events, commands = make(["now", "done"])
         commands.put({"action": "start_dose"})
         brain.run_forever(max_doses=1)
-        self.assertEqual(events[0]["type"], "mic")
-        self.assertEqual(events[1], {"type": "ready"})
+        self.assertEqual(events[0]["state"], "greet")  # running from the first moment
+        self.assertEqual(events[1]["type"], "mic")
+        self.assertEqual(events[2], {"type": "ready"})
 
 
 class TestFaces(unittest.TestCase):
@@ -577,7 +578,7 @@ class SipRobot(FakeRobot):
 
     def __init__(self, clock, utterances=(), sip_after_listens=None, sip_ok=True):
         super().__init__(clock, utterances)
-        self.cards, self.ears = [], []
+        self.cards, self.ears, self.pickers, self.celebrations = [], [], [], []
         self.sip_after = sip_after_listens
         self.sip_ok = sip_ok
         self.watching = False
@@ -585,6 +586,12 @@ class SipRobot(FakeRobot):
 
     def card(self, text):
         self.cards.append(text)
+
+    def picker(self, on):
+        self.pickers.append(on)
+
+    def celebrate(self, name, streak, with_photo):
+        self.celebrations.append((name, streak, with_photo))
 
     def listening(self, on):
         self.ears.append(on)
@@ -647,7 +654,7 @@ class TestCameraRoutine(unittest.TestCase):
         self.assertEqual(shown[0], juno.CARDS["greet"])
         self.assertIn(juno.CARDS["choose"], shown)
         self.assertTrue(any(c.startswith("Your turn!\n0:") for c in shown))  # countdown
-        self.assertTrue(any(c.startswith("Day 1 in a row!") for c in shown))
+        self.assertEqual(robot.celebrations, [("", 1, False)])  # confetti screen replaces the old "Day N" card
         self.assertIsNone(robot.cards[-1])  # cleared at the end
         self.assertTrue(robot.ears[0] and robot.ears[-1] is False)
         for c in shown:
@@ -666,6 +673,57 @@ class TestCameraRoutine(unittest.TestCase):
         brain.handle_command({"action": "set", "child_name": "Maya<script>"})
         brain.run_dose("bedtime")
         self.assertEqual(robot.said[0], "Good evening, Mayascript! It's medicine time.")
+
+
+class TestFacePickerAndCelebration(unittest.TestCase):
+    def test_picker_shown_while_listening_then_hidden(self):
+        brain, robot, store, _ = make_sip(["kitty"])
+        brain.ask_face()
+        self.assertEqual(robot.pickers, [True, False])
+        self.assertEqual(robot.faces, ["cat"])
+        self.assertEqual(store.config["face"], "cat")
+
+    def test_operator_face_button_answers_the_question(self):
+        brain, robot, store, events = make_sip([])
+        robot.on_listen = lambda n: brain.commands.put({"action": "set", "face": "bear"}) if n == 1 else None
+        word = brain.ask_face()
+        self.assertEqual(word, "bear")
+        self.assertEqual(robot.faces, ["bear"])  # swapped once, not twice
+        self.assertIn(juno.LINES["face_bear"], robot.said)
+        self.assertNotIn(juno.LINES["face_none"], robot.said)
+
+    def test_celebration_gets_name_streak_and_photo(self):
+        brain, robot, store, _ = make_sip(["now"], sip_after_listens=3)
+        store.config["child_name"] = "Maya"
+        brain.run_dose("morning")
+        self.assertEqual(robot.celebrations, [("Maya", 1, True)])
+        self.assertIn("High five, Maya! That's one day in a row.", robot.said)
+
+    def test_no_blocking_wait_gesture_after_your_turn(self):
+        brain, robot, store, _ = make_sip(["now", "done"])
+        store.config["mode"] = "voice"
+        brain.run_dose("morning")
+        self.assertNotIn("juno_wait", robot.gestures)  # it held up listening for ~4 s
+
+
+class TestScreens(unittest.TestCase):
+    def test_picker_and_celebration_frames(self):
+        try:
+            import cv2  # noqa: F401
+        except Exception:
+            self.skipTest("OpenCV not installed")
+        import numpy as np
+        faces = _load("juno_faces2", "src/gigi/activities/juno/common/faces.py")
+        cel = _load("juno_celebrate", "src/gigi/activities/juno/common/celebrate.py")
+        pick = cel.picker_image(faces)
+        self.assertEqual(pick.shape, (720, 1280, 3))
+        photo = np.full((480, 640, 3), 128, np.uint8)
+        for kw in ({"photo_bgr": photo}, {"smile_rgb": faces.draw_frame("cat", 9)}, {}):
+            c = cel.Celebration(name="Alexandra", streak=9, seed=1, **kw)
+            frames = c.frames()
+            self.assertGreater(len(frames), 20)
+            self.assertEqual(frames[5].shape, (720, 1280, 3))
+            self.assertFalse(np.array_equal(frames[3], frames[10]))  # confetti moves
 
 
 class TestSupplyAndParent(unittest.TestCase):
@@ -749,11 +807,32 @@ class TestHelloAndHome(unittest.TestCase):
             self.assertFalse((Path(d) / "home_activity").exists())
             self.assertFalse(events[-1]["home"])
 
-    def test_boot_greeting(self):
-        brain, robot, _, events, commands = make(["now", "done"])
+    def test_boot_greeting_then_face_choice(self):
+        brain, robot, store, events, commands = make(["kitty", "now", "done"])
+        store.config["child_name"] = "Maya"
         commands.put({"action": "start_dose"})
         brain.run_forever(max_doses=1, greet=True)
-        self.assertEqual(robot.said[0], juno.LINES["boot"])
+        self.assertEqual(robot.said[0], "Hi, Maya! I'm Juno.")
+        self.assertEqual(robot.said[1], juno.LINES["ask_face_boot"])
+        self.assertEqual(robot.faces, ["cat"])  # "kitty" counts as cat
+        self.assertIn("choose_face", states(events))
+        self.assertNotIn("idle", states(events))
+
+    def test_face_choice_can_be_switched_off(self):
+        brain, robot, store, _, commands = make(["now", "done"])
+        store.config["ask_face_on_boot"] = False
+        commands.put({"action": "start_dose"})
+        brain.run_forever(max_doses=1, greet=True)
+        self.assertNotIn(juno.LINES["ask_face_boot"], robot.said)
+
+    def test_hello_during_boot_never_says_idle(self):
+        brain, robot, _, events, commands = make([])
+        commands.put({"action": "hello"})  # the website connects while Juno asks for a face
+        brain.run_forever(max_doses=0, greet=True)
+        first_state = [e for e in events if e["type"] == "state"][0]["state"]
+        self.assertEqual(first_state, "greet")
+        hello_reply = [e for e in events if e["type"] in ("state", "ready")]
+        self.assertTrue(all(e.get("state") != "idle" for e in hello_reply))
 
 
 class TestControlChannel(unittest.TestCase):
