@@ -330,3 +330,121 @@ describe('Operator face and camera', () => {
     expect(send.mock.calls[2][0].face).toBe('cat');
   });
 });
+
+describe('Medicine count, evidence and reconnect', () => {
+  const { checkMessage } = require('../src/components/Juno/JunoParentView');
+
+  test('store keeps supply, mic, config, full log and parent confirmations', () => {
+    const s = renderStore();
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'supply', doses_left: 9, per_day: 2, runs_out: '2026-12-12', last_check: null }));
+    expect(s.get().supply?.doses_left).toBe(9);
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'mic', mode: 'keywords', detail: 'Vosk' }));
+    expect(s.get().mic?.mode).toBe('keywords');
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'config', child_name: 'Maya', home: true }));
+    expect(s.get().childName).toBe('Maya');
+    expect(s.get().home).toBe(true);
+    act(() =>
+      s.get().handleEvent({
+        status: 'juno_event',
+        type: 'log_full',
+        entries: [
+          { id: 'a', time: '2026-12-07T08:00:00', dose: 'morning', result: 'confirmed', mode: 'camera', prompts: 1 },
+          { id: 'b', time: '2026-12-07T20:00:00', dose: 'bedtime', result: 'confirmed', mode: 'voice', prompts: 1 },
+        ],
+      })
+    );
+    expect(s.get().log.map((e) => e.id)).toEqual(['b', 'a']); // newest first
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'log_update', id: 'b', parent_confirmed: true }));
+    expect(s.get().log[0].parent_confirmed).toBe(true);
+    // a live log event with the same id replaces, never duplicates
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'log', id: 'b', result: 'confirmed', mode: 'voice' }));
+    expect(s.get().log.filter((e) => e.id === 'b')).toHaveLength(1);
+  });
+
+  test('"Juno is not running" reply after hello means idle, other errors are shown', () => {
+    const s = renderStore();
+    act(() => s.get().handleEvent({ status: 'juno_error', message: 'Juno is not running. Start it first (run juno).' }));
+    expect(s.get().state).toBe('idle');
+    expect(s.get().lastError).toBeNull();
+    act(() => s.get().handleEvent({ status: 'juno_error', message: 'Could not reach Juno' }));
+    expect(s.get().lastError).toBe('Could not reach Juno');
+  });
+
+  test('count check messages', () => {
+    const base = { doses_left: 10, per_day: 2, runs_out: null, refill_amount: 20, refilled_at: null };
+    expect(checkMessage(null)).toBeNull();
+    expect(checkMessage({ ...base, last_check: { time: '', counted: 10, expected: 10, diff: 0 } }).ok).toBe(true);
+    const more = checkMessage({ ...base, last_check: { time: '', counted: 11, expected: 10, diff: 1 } });
+    expect(more.ok).toBe(false);
+    expect(more.text).toMatch(/may not have been taken/);
+    const fewer = checkMessage({ ...base, last_check: { time: '', counted: 8, expected: 10, diff: -2 } });
+    expect(fewer.text).toMatch(/2 fewer doses/);
+  });
+
+  test('parent view sends refill, count and confirm', () => {
+    const s = renderStore();
+    act(() =>
+      s.get().handleEvent({
+        status: 'juno_event',
+        type: 'log',
+        id: 'x1',
+        time: new Date().toISOString(),
+        dose: 'morning',
+        result: 'confirmed',
+        mode: 'voice',
+        prompts: 1,
+      })
+    );
+    const send = jest.fn();
+    let tree: ReactTestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = ReactTestRenderer.create(<JunoParentView juno={s.get()} connectionStatus="connected" sendJsonCommand={send} />);
+    });
+    const input = (label: string) => tree!.root.find((n) => n.props.accessibilityLabel === label && typeof n.props.onChangeText === 'function');
+    act(() => input('Doses in the new bottle').props.onChangeText('30'));
+    act(() => input('Doses counted').props.onChangeText('28'));
+    const byText = (text: string) =>
+      tree!.root.findAll((n) => typeof n.props.onPress === 'function' && n.findAll((c) => c.props.children === text).length > 0)[0];
+    act(() => byText('Set doses').props.onPress());
+    act(() => byText('Check count').props.onPress());
+    const confirm = tree!.root.find((n) => n.props.accessibilityLabel === 'Confirm morning dose' && typeof n.props.onPress === 'function');
+    act(() => confirm.props.onPress());
+    expect(send.mock.calls.map((c) => c[0])).toEqual([
+      { command: 'juno', action: 'set_supply', doses: 30 },
+      { command: 'juno', action: 'count_check', counted: 28 },
+      { command: 'juno', action: 'parent_confirm', id: 'x1' },
+    ]);
+  });
+
+  test('camera-confirmed doses need no parent confirm button', () => {
+    const s = renderStore();
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'log', id: 'c1', time: new Date().toISOString(), dose: 'morning', result: 'confirmed', mode: 'camera' }));
+    let tree: ReactTestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = ReactTestRenderer.create(<JunoParentView juno={s.get()} connectionStatus="connected" sendJsonCommand={jest.fn()} />);
+    });
+    expect(tree!.root.findAll((n) => n.props.accessibilityLabel === 'Confirm morning dose')).toHaveLength(0);
+  });
+
+  test('operator saves child name and power-on choice', () => {
+    const s = renderStore();
+    act(() => s.get().observeDaemon({ status: 'starting', name: 'juno.py' }));
+    act(() => s.get().handleEvent({ status: 'juno_event', type: 'ready' }));
+    const send = jest.fn();
+    let tree: ReactTestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = ReactTestRenderer.create(
+        <JunoOperatorView juno={s.get()} connectionStatus="connected" isRobotCalibrated={true} sendJsonCommand={send} onGoToConnect={() => {}} />
+      );
+    });
+    const nameInput = tree!.root.find((n) => n.props.accessibilityLabel === "Child's name" && typeof n.props.onChangeText === 'function');
+    act(() => nameInput.props.onChangeText('Maya '));
+    const save = tree!.root.findAll((n) => n.props.accessibilityLabel === 'Save name' && typeof n.props.onPress === 'function')[0];
+    act(() => save.props.onPress());
+    const home = tree!.root.findAll((n) => n.props.accessibilityLabel === 'Power on: start Juno' && typeof n.props.onPress === 'function')[0];
+    act(() => home.props.onPress());
+    const sent = send.mock.calls.map((c) => c[0]);
+    expect(sent[0]).toEqual(expect.objectContaining({ command: 'juno', action: 'set', child_name: 'Maya' }));
+    expect(sent[1]).toEqual(expect.objectContaining({ command: 'juno', action: 'set', home: true }));
+  });
+});

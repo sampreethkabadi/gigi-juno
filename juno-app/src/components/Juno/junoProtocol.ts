@@ -129,7 +129,7 @@ export const STATE_LABELS: Record<JunoState, string> = {
   choose: 'Offering a choice',
   later_wait: 'Child chose "later" (waiting)',
   my_turn: "Juno's turn (modeling)",
-  wait_confirm: 'Waiting for "done"',
+  wait_confirm: 'Your turn: waiting for the sip or "done"',
   silent_prompt: 'Silent reminder on screen (prompt 2)',
   celebrate: 'Dose confirmed, celebrating',
   alerted: 'Caregiver alerted privately',
