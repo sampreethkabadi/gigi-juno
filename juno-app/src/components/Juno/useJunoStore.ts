@@ -72,7 +72,7 @@ export interface JunoStore {
   lastError: string | null;
   lastSaved: string | null;
   supply: Supply | null;
-  mic: { mode: string; detail: string } | null;
+  mic: { mode: string; detail: string; level: number | null; last: string; missing: string[] } | null;
   childName: string;
   home: boolean;
   confirmLocal: (id: string) => void;
@@ -122,7 +122,7 @@ export function useJunoStore(): JunoStore {
   const [lastError, setLastError] = useState<string | null>(null);
   const [lastSaved, setLastSaved] = useState<string | null>(null);
   const [supply, setSupply] = useState<Supply | null>(null);
-  const [mic, setMic] = useState<{ mode: string; detail: string } | null>(null);
+  const [mic, setMic] = useState<{ mode: string; detail: string; level: number | null; last: string; missing: string[] } | null>(null);
   const [childName, setChildName] = useState('');
   const [home, setHome] = useState(false);
 
@@ -183,7 +183,13 @@ export function useJunoStore(): JunoStore {
         });
         break;
       case 'mic':
-        setMic({ mode: String(msg.mode || ''), detail: String(msg.detail || '') });
+        setMic({
+          mode: String(msg.mode || ''),
+          detail: String(msg.detail || ''),
+          level: typeof msg.level === 'number' ? msg.level : null,
+          last: String(msg.last || ''),
+          missing: Array.isArray(msg.missing) ? msg.missing.map(String) : [],
+        });
         break;
       case 'alert':
         setAlert({
