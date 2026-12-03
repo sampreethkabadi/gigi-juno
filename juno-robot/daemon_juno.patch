@@ -1,8 +1,35 @@
 diff --git a/src/gigi/core/daemon.py b/src/gigi/core/daemon.py
-index a836af2..4f54d3f 100644
+index a836af2..3b3d55c 100644
 --- a/src/gigi/core/daemon.py
 +++ b/src/gigi/core/daemon.py
-@@ -1508,6 +1508,9 @@ class ExecutionManager:
+@@ -1253,7 +1253,14 @@ class ExecutionManager:
+                 # Alive mode must never preempt a running foreground activity.
+                 return False, f"Process '{self.process_name}' already active."
+ 
+-            script_info, _ = find_script("alive_mode.py")
++            # Juno (Group 7): Juno is the home activity when its flag file exists.
++            # "identify" stays with alive_mode (classroom robot identification).
++            home = "juno" if (_juno_is_home() and not identify) else "alive_mode.py"
++            script_info, _ = find_script(home)
++            if not script_info and home != "alive_mode.py":
++                print("[ExecutionManager] Juno not found; falling back to alive_mode.py.")
++                home = "alive_mode.py"
++                script_info, _ = find_script(home)
+             if not script_info:
+                 print("[ExecutionManager] alive_mode.py script not found.")
+                 return False, "alive_mode.py not found."
+@@ -1264,8 +1271,8 @@ class ExecutionManager:
+             elif not greeting:
+                 args = ["--no-greeting"]
+ 
+-            print(f"[ExecutionManager] Spawning ambient alive mode (greeting={greeting})...")
+-            self.process_name = "alive_mode.py"
++            print(f"[ExecutionManager] Spawning ambient {home} (greeting={greeting})...")
++            self.process_name = script_info.get("filename", "alive_mode.py")
+             self.process_type = "ambient"
+             self.is_ambient = True
+ 
+@@ -1508,6 +1515,9 @@ class ExecutionManager:
              try:
                  for line in stream:
                      print(f"[{label}] {line.rstrip()}")
@@ -12,15 +39,26 @@ index a836af2..4f54d3f 100644
              except Exception:
                  pass
  
-@@ -1775,6 +1778,24 @@ def pregenerate_activity_speech(plan_data: dict[str, Any], activity_folder: str)
+@@ -1775,6 +1785,35 @@ def pregenerate_activity_speech(plan_data: dict[str, Any], activity_folder: str)
  
  # --- Command Protocol Dispatch ---
  
 +# --- Juno (I440/540 Group 7) bridge ---
 +# juno.py prints "JUNO_EVENT {json}" lines; the daemon relays them to the
 +# connected app. The app's "juno" commands are passed to juno.py over UDP.
++JUNO_BRIDGE_VERSION = 2
 +JUNO_EVENT_PREFIX = "JUNO_EVENT "
 +JUNO_CONTROL_PORT = int(os.environ.get("JUNO_CONTROL_PORT", "5011"))
++# When this file exists, Juno replaces alive_mode as the "home" activity that
++# runs at power-on and after any other activity ends. Delete it to go back.
++JUNO_HOME_FLAG = os.path.join(str(PROJECT_ROOT), "data", "juno", "home_activity")
++
++
++def _juno_is_home() -> bool:
++    try:
++        return os.path.exists(JUNO_HOME_FLAG)
++    except Exception:
++        return False
 +
 +
 +def _relay_juno_event(raw: str) -> None:
@@ -37,7 +75,7 @@ index a836af2..4f54d3f 100644
  def process_command_line(line: str) -> None:
      """Parse and dispatch one application command without its newline delimiter.
  
-@@ -3113,6 +3134,27 @@ def process_command_line(line: str) -> None:
+@@ -3113,6 +3152,28 @@ def process_command_line(line: str) -> None:
          send_to_active_client({"status": "exiting", "message": "Goodbye!"})
          close_active_client()
  
@@ -48,7 +86,8 @@ index a836af2..4f54d3f 100644
 +            return
 +        status_info = execution_manager.get_status()
 +        running_name = str(status_info.get("name") or "").lower()
-+        if not (status_info.get("running") and "juno" in running_name):
++        juno_alive = status_info.get("running") or status_info.get("ambient")
++        if not (juno_alive and "juno" in running_name):
 +            send_to_active_client({
 +                "status": "juno_error",
 +                "message": "Juno is not running. Start it first (run juno).",

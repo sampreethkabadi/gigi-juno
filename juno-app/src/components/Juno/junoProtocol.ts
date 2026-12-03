@@ -50,8 +50,33 @@ export interface JunoLogEntry {
   time: string; // ISO
   dose: string; // "morning" | "bedtime" | free text
   result: DoseResult;
-  mode: ConfirmMode | 'operator';
+  mode: ConfirmMode | 'operator' | 'camera';
   prompts: number;
+  photo?: boolean;
+  parent_confirmed?: boolean;
+}
+
+// How a dose was confirmed, in parent-friendly words.
+export const HOW_LABELS: Record<string, string> = {
+  camera: 'Seen by camera',
+  voice: 'Said "done"',
+  operator: 'Operator button',
+  photo: 'Photo',
+};
+
+export interface SupplyCheck {
+  time: string;
+  counted: number;
+  expected: number | null;
+  diff: number | null; // counted - expected
+}
+export interface Supply {
+  doses_left: number | null;
+  per_day: number;
+  runs_out: string | null; // YYYY-MM-DD
+  refill_amount: number | null;
+  refilled_at: string | null;
+  last_check: SupplyCheck | null;
 }
 
 export type MotorName = 'neck' | 'torso' | 'right_shoulder' | 'left_shoulder' | 'right_elbow' | 'left_elbow';
@@ -104,7 +129,7 @@ export const STATE_LABELS: Record<JunoState, string> = {
   choose: 'Offering a choice',
   later_wait: 'Child chose "later" (waiting)',
   my_turn: "Juno's turn (modeling)",
-  wait_confirm: 'Waiting for "done"',
+  wait_confirm: 'Your turn: waiting for the sip or "done"',
   silent_prompt: 'Silent reminder on screen (prompt 2)',
   celebrate: 'Dose confirmed, celebrating',
   alerted: 'Caregiver alerted privately',
@@ -120,7 +145,7 @@ export const NEXT_STEP: Partial<Record<JunoState, string>> = {
   choose: 'Child says "now" or "later". If Juno misses it, press the word below.',
   later_wait: 'Child says "now" when ready.',
   my_turn: 'Juno is showing its turn first.',
-  wait_confirm: 'Child says "done" after the medicine. If Juno misses it, press "done" below.',
+  wait_confirm: 'Child takes the medicine. Juno watches for the sip (camera mode) or listens for "done"/"yes". If it misses, press "done" below.',
   silent_prompt: 'Calm reminder on screen. Child says "done", or Juno alerts the caregiver.',
   celebrate: 'Dose confirmed!',
   alerted: 'Caregiver alerted. See Parent View.',

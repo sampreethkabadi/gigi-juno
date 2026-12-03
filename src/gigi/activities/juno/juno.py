@@ -59,10 +59,10 @@ TIMINGS = {
     "demo": {"choose": 12, "later": 15, "confirm": 20, "silent": 20},
     "real": {"choose": 30, "later": 300, "confirm": 600, "silent": 600},
 }
-LISTEN_CHUNK = 5.0  # seconds per listening window; operator input is checked between windows
+LISTEN_CHUNK = 5.0  # fallback listening window; the always-on listener uses 1 s
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "mode": "voice",  # "voice" | "photo"
+    "mode": "voice",  # "voice" (camera off) | "photo" (camera: sip check + one photo)
     "face": "pup",  # "pup" | "cat" | "bear"
     "demo_timing": True,
     "dose_times": {"morning": "08:00", "bedtime": "20:00"},
@@ -73,13 +73,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
 FACES = ("pup", "cat", "bear")  # drawn by common/faces.py as juno_pup / juno_cat / juno_bear
 
 LINES = {
-    "greet_morning": "Good morning! It's medicine time.",
-    "greet_bedtime": "Good evening! It's medicine time.",
+    "boot": "Hi! I'm Juno.",
+    "greet_morning": "Good morning{name}! It's medicine time.",
+    "greet_bedtime": "Good evening{name}! It's medicine time.",
     "choose": "Do you want to take it now, or after your last bite?",
-    "later_ok": "Okay. I'll wait.",
+    "later_ok": "Okay. I'll wait for you.",
     "offer_again": "Ready now?",
-    "my_turn": "My turn first.",
-    "your_turn": "Your turn! Say done when you're finished.",
+    "my_turn": "Watch me first!",
+    "gulp": "Gulp! Yum.",
+    "your_turn": "Your turn! Take your medicine, then say done.",
+    "your_turn_camera": "Your turn! Take your medicine. I'll watch for your sip.",
+    "saw_sip": "I saw you take it!",
     "celebrate_1": "High five! That's one day in a row.",
     "celebrate_n": "High five! That's {n} days in a row.",
     "celebrate_same_day": "High five! Great job.",
@@ -92,6 +96,16 @@ LINES = {
 }
 
 SILENT_TEXT = "Medicine time\n\nSay \"done\" when\nyou're finished"
+
+# Text cards drawn over the face (plain ASCII: the robot's OpenCV font has no emoji).
+CARDS = {
+    "greet": "Medicine time!",
+    "choose": "Now   or   later?",
+    "later": "Okay! I'll wait.",
+    "offer_again": "Ready?",
+    "my_turn": "My turn!",
+    "your_turn": "Your turn!",
+}
 
 
 # --------------------------------------------------------------------------
@@ -216,21 +230,40 @@ def register_gestures(table: Optional[dict] = None) -> dict:
 # --------------------------------------------------------------------------
 
 def classify(text: str) -> Optional[str]:
-    """Map a transcript to one of: done, later, now, pup, cat, bear (or None)."""
+    """Map a transcript to: done, yes, now, later, pup, cat, bear (or None).
+
+    "yes" is its own answer: it means "done" when Juno asked whether the child
+    took the medicine, and "now" when Juno offered a choice (see ``resolve``).
+    """
     t = (text or "").lower()
     words = set(re.findall(r"[a-z']+", t))
     if not words:
         return None
-    if words & {"done", "finished", "finish", "did"} or "all done" in t:
+    if words & {"done", "finished", "finish", "did", "took"} or "all done" in t:
         return "done"
-    if "not now" in t or words & {"later", "wait", "after"}:
+    if "not now" in t or words & {"later", "wait", "after", "no"}:
         return "later"
-    if words & {"now", "ready", "yes", "yeah", "okay", "ok", "sure"}:
+    if words & {"yes", "yeah", "yep", "yup", "okay", "ok", "sure"}:
+        return "yes"
+    if words & {"now", "ready"}:
         return "now"
     for face in ("pup", "cat", "bear"):
         if face in words or (face == "pup" and "puppy" in words):
             return face
     return None
+
+
+YES_AFTER_S = 3.0  # a "yes" right after "Your turn!" is agreement, not "I finished"
+
+
+def resolve(word: Optional[str], wanted: set[str], yes_means_done: bool = True) -> Optional[str]:
+    """Interpret "yes" for the current question."""
+    if word == "yes":
+        if "done" in wanted and "now" not in wanted:
+            return "done" if yes_means_done else None
+        if "now" in wanted:
+            return "now"
+    return word if word in wanted else None
 
 
 # --------------------------------------------------------------------------
@@ -245,6 +278,10 @@ class JunoStore:
         self.last_confirmed_day: Optional[str] = None
         self.log: list[dict[str, Any]] = []
         self.done_today: dict[str, str] = {}  # dose -> date it last ran
+        # Medicine count kept by the parent: doses left in the bottle, and the
+        # latest hand count ("count check") compared with what Juno logged.
+        self.supply: dict[str, Any] = {"doses_left": None, "refilled_at": None, "refill_amount": None,
+                                       "last_check": None}
         self._load()
 
     def _path(self, name: str) -> Optional[Path]:
@@ -261,6 +298,7 @@ class JunoStore:
                 self.last_confirmed_day = d.get("last_confirmed_day")
                 self.log = list(d.get("log", []))[-200:]
                 self.done_today = dict(d.get("done_today", {}))
+                self.supply.update(d.get("supply", {}) or {})
         except Exception as e:  # a corrupt file must never stop the routine
             print(f"[Juno] Could not load saved state: {e}", flush=True)
 
@@ -275,6 +313,7 @@ class JunoStore:
                 "last_confirmed_day": self.last_confirmed_day,
                 "log": self.log[-200:],
                 "done_today": self.done_today,
+                "supply": self.supply,
             }, indent=2))
         except Exception as e:
             print(f"[Juno] Could not save state: {e}", flush=True)
@@ -293,7 +332,10 @@ class JunoStore:
         else:
             self.streak = 0
             self.last_confirmed_day = None
+        if confirmed and isinstance(self.supply.get("doses_left"), int):
+            self.supply["doses_left"] = max(0, self.supply["doses_left"] - 1)
         entry = {
+            "id": f"{int(time.time() * 1000) % 10**10:x}{len(self.log):x}",
             "time": (when or dt.datetime.now()).isoformat(timespec="seconds"),
             "dose": dose,
             "result": "confirmed" if confirmed else "not_confirmed",
@@ -304,6 +346,47 @@ class JunoStore:
         self.done_today[dose] = day
         self.save()
         return entry, increased
+
+    # ---- medicine count ----
+    def doses_per_day(self) -> int:
+        return max(1, len(self.config.get("dose_times") or {}) or 1)
+
+    def refill(self, doses: int, when: dt.datetime) -> None:
+        self.supply.update({"doses_left": int(doses), "refill_amount": int(doses),
+                            "refilled_at": when.isoformat(timespec="seconds"), "last_check": None})
+        self.save()
+
+    def count_check(self, counted: int, when: dt.datetime) -> dict[str, Any]:
+        """Compare the parent's hand count with what Juno expects.
+
+        diff > 0: more medicine left than expected -> some doses Juno logged as
+                  taken may not have been taken.
+        diff < 0: less left than expected -> doses taken without Juno, or lost.
+        """
+        expected = self.supply.get("doses_left")
+        check = {"time": when.isoformat(timespec="seconds"), "counted": int(counted),
+                 "expected": expected, "diff": None if expected is None else int(counted) - int(expected)}
+        self.supply["last_check"] = check
+        self.supply["doses_left"] = int(counted)
+        self.save()
+        return check
+
+    def supply_summary(self, today: dt.date) -> dict[str, Any]:
+        left = self.supply.get("doses_left")
+        runs_out = None
+        if isinstance(left, int):
+            runs_out = (today + dt.timedelta(days=left // self.doses_per_day())).isoformat()
+        return {"type": "supply", "doses_left": left, "per_day": self.doses_per_day(),
+                "runs_out": runs_out, "refill_amount": self.supply.get("refill_amount"),
+                "refilled_at": self.supply.get("refilled_at"), "last_check": self.supply.get("last_check")}
+
+    def parent_confirm(self, entry_id: str) -> Optional[dict]:
+        for e in self.log:
+            if e.get("id") == entry_id:
+                e["parent_confirmed"] = True
+                self.save()
+                return e
+        return None
 
 
 # --------------------------------------------------------------------------
@@ -342,6 +425,10 @@ class JunoBrain:
         self._start_requested: Optional[str] = None
         self._force_alert = False
         self.stopped = False
+        self.mic_status = {"type": "mic", "mode": getattr(robot, "listen_mode", "fallback"),
+                           "detail": getattr(robot, "listen_detail", "")}
+        if getattr(robot, "listen_chunk", None):
+            self.listen_chunk = robot.listen_chunk
 
     # ---- helpers -----------------------------------------------------------
     @property
@@ -359,6 +446,14 @@ class JunoBrain:
             return
         self.clock_offset = console - dt.datetime.now()
 
+    def _r(self, method: str, *args: Any) -> Any:
+        """Call an optional robot feature (cards, ear icon, sip check) if it exists."""
+        fn = getattr(self.robot, method, None)
+        return fn(*args) if callable(fn) else None
+
+    def card(self, text: Optional[str]) -> None:
+        self._r("card", text)
+
     def set_state(self, state: str) -> None:
         self.state = state
         self.emit({"type": "state", "state": state, "prompts": self.prompts, "dose": self.dose})
@@ -370,9 +465,7 @@ class JunoBrain:
         action = cmd.get("action")
         if action == "input":
             word = str(cmd.get("word", "")).lower()
-            if word in ("yes",):
-                word = "now"
-            if word in ("done", "now", "later", "no") or word in FACES:
+            if word in ("done", "now", "later", "no", "yes") or word in FACES:
                 self._pending_word = "later" if word == "no" else word
                 self._pending_from_operator = True
         elif action == "start_dose":
@@ -395,9 +488,48 @@ class JunoBrain:
             if isinstance(cmd.get("demo_timing"), bool):
                 self.store.config["demo_timing"] = cmd["demo_timing"]
                 changed = True
+            if isinstance(cmd.get("child_name"), str):
+                self.store.config["child_name"] = re.sub(r"[^A-Za-z '\-]", "", cmd["child_name"])[:24].strip()
+                changed = True
+            if isinstance(cmd.get("home"), bool):
+                self.set_home(cmd["home"])
+                changed = True
             if changed:
                 self.store.save()
                 self.emit_config()
+        elif action == "hello":
+            # A console just connected (maybe after Juno started at power-on):
+            # send everything it needs to show the current picture.
+            self.emit({"type": "ready"} if self.state in ("waiting_window", "done") else
+                      {"type": "state", "state": self.state, "prompts": self.prompts, "dose": self.dose})
+            self.emit_config()
+            self.emit_gestures()
+            self.emit({"type": "streak", "streak": self.store.streak})
+            self.emit(self.store.supply_summary(self.today()))
+            self.emit({"type": "log_full", "entries": self.store.log[-60:]})
+            self.emit(dict(self.mic_status))
+        elif action == "set_supply":
+            try:
+                doses = int(cmd.get("doses"))
+                assert 0 <= doses <= 1000
+            except Exception:
+                self.emit({"type": "error", "message": "Doses must be a number from 0 to 1000."})
+                return
+            self.store.refill(doses, self.now())
+            self.emit(self.store.supply_summary(self.today()))
+        elif action == "count_check":
+            try:
+                counted = int(cmd.get("counted"))
+                assert 0 <= counted <= 1000
+            except Exception:
+                self.emit({"type": "error", "message": "The count must be a number from 0 to 1000."})
+                return
+            self.store.count_check(counted, self.now())
+            self.emit(self.store.supply_summary(self.today()))
+        elif action == "parent_confirm":
+            e = self.store.parent_confirm(str(cmd.get("id", "")))
+            if e:
+                self.emit({"type": "log_update", "id": e["id"], "parent_confirmed": True})
         elif action == "get_gestures":
             self.emit_gestures()
         elif action == "pose":
@@ -482,58 +614,100 @@ class JunoBrain:
         else:
             self.robot.say(LINES["face_none"])
 
+    def home_flag(self) -> Optional[Path]:
+        return self.store.folder / "home_activity" if self.store.folder else None
+
+    def set_home(self, on: bool) -> None:
+        """Make Juno the robot's power-on activity (read by the daemon)."""
+        f = self.home_flag()
+        if not f:
+            return
+        try:
+            if on:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("juno\n")
+            elif f.exists():
+                f.unlink()
+        except Exception as e:
+            self.emit({"type": "error", "message": f"Could not change the power-on setting: {e}"})
+
     def emit_config(self) -> None:
         c = self.store.config
+        f = self.home_flag()
         self.emit({"type": "config", "mode": c.get("mode"), "face": c.get("face"),
-                   "demo_timing": bool(c.get("demo_timing"))})
+                   "demo_timing": bool(c.get("demo_timing")), "child_name": c.get("child_name", ""),
+                   "home": bool(f and f.exists())})
 
-    def wait_for(self, wanted: set[str], seconds: float, listen: bool = True) -> tuple[Optional[str], bool]:
-        """Listen until one of ``wanted`` is heard (or pressed by the operator).
-
-        Returns (word or None, came_from_operator).
+    def wait_for(self, wanted: set[str], seconds: float, listen: bool = True, sip: bool = False,
+                 countdown: Optional[str] = None, yes_after: float = 0.0) -> tuple[Optional[str], bool]:
+        """Wait until one of ``wanted`` is heard, pressed by the operator, or
+        (with ``sip``) the camera sees a sip. Returns (word or "sip" or None,
+        came_from_operator). ``countdown`` shows "<text>  0:15" on the screen.
         """
-        deadline = self.clock() + seconds
+        start = self.clock()
+        deadline = start + seconds
         self._pending_word = None
         self._pending_from_operator = False
-        while self.clock() < deadline:
+        self._r("listening", True)
+        try:
+            while self.clock() < deadline:
+                self.drain_commands()
+                if self._force_alert:
+                    return None, False
+                pw = resolve(self._pending_word, wanted)  # operator buttons: no grace period
+                if pw:
+                    return pw, self._pending_from_operator
+                if sip and self._r("sip_seen"):
+                    return "sip", False
+                left = max(0.0, deadline - self.clock())
+                if countdown:
+                    self.card(f"{countdown}\n{int(left) // 60}:{int(left) % 60:02d}")
+                chunk = min(self.listen_chunk, left)
+                if chunk <= 0:
+                    break
+                heard = self.robot.listen(chunk) if listen else (self.robot.idle(chunk) or "")
+                word = classify(heard)
+                if heard:
+                    self.emit({"type": "heard", "word": word or "", "text": heard[:80]})
+                word = resolve(word, wanted, yes_means_done=self.clock() - start >= yes_after)
+                if word:
+                    return word, False
             self.drain_commands()
-            if self._force_alert:
-                return None, False
-            if self._pending_word in wanted:
-                return self._pending_word, self._pending_from_operator
-            chunk = min(self.listen_chunk, max(0.0, deadline - self.clock()))
-            if chunk <= 0:
-                break
-            heard = self.robot.listen(chunk) if listen else (self.robot.idle(chunk) or "")
-            word = classify(heard)
-            if heard:
-                self.emit({"type": "heard", "word": word or "", "text": heard[:80]})
-            if word in wanted:
-                return word, False
-        self.drain_commands()
-        if self._pending_word in wanted:
-            return self._pending_word, self._pending_from_operator
-        return None, False
+            pw = resolve(self._pending_word, wanted)
+            if pw:
+                return pw, self._pending_from_operator
+            if sip and self._r("sip_seen"):
+                return "sip", False
+            return None, False
+        finally:
+            self._r("listening", False)
 
     # ---- the routine -------------------------------------------------------
     def run_dose(self, dose: str) -> dict:
         self.dose = dose
         self.prompts = 0
         self._force_alert = False
+        name = (self.store.config.get("child_name") or "").strip()
+        camera = self.store.config.get("mode") == "photo"
 
         # 1. Greet
         self.set_state("greet")
-        self.robot.say(LINES["greet_bedtime" if dose == "bedtime" else "greet_morning"], "juno_hello")
+        self.card(CARDS["greet"])
+        line = LINES["greet_bedtime" if dose == "bedtime" else "greet_morning"]
+        self.robot.say(line.format(name=f", {name}" if name else ""), "juno_hello")
 
         # 2. Offer a choice. "Later" waits once and offers again; it is not ignoring.
         self.set_state("choose")
+        self.card(CARDS["choose"])
         self.robot.say(LINES["choose"], "juno_choose")
         word, _ = self.wait_for({"now", "later", "done"}, self.t["choose"])
         if word == "later":
             self.set_state("later_wait")
+            self.card(CARDS["later"])
             self.robot.say(LINES["later_ok"], "juno_wait")
-            word, _ = self.wait_for({"now", "done"}, self.t["later"], listen=True)
+            word, _ = self.wait_for({"now", "done"}, self.t["later"])
             if word != "done":
+                self.card(CARDS["offer_again"])
                 self.robot.say(LINES["offer_again"])
 
         confirmed_by: Optional[str] = None
@@ -541,48 +715,71 @@ class JunoBrain:
             confirmed_by = "operator" if self._pending_from_operator else "voice"
 
         if not confirmed_by and not self._force_alert:
-            # 3. Juno's turn, then point to the medicine (prompt 1)
+            # 3. Juno's turn: mime taking its own medicine, then point to the child's (prompt 1)
             self.set_state("my_turn")
+            self.card(CARDS["my_turn"])
             self.robot.say(LINES["my_turn"], "juno_my_turn")
+            self.robot.say(LINES["gulp"])
             self.prompts = 1
             self.set_state("wait_confirm")
-            self.robot.say(LINES["your_turn"], "juno_point")
+            self.card(CARDS["your_turn"])
+            watching = bool(camera and self._r("start_sip"))
+            if camera and not watching:
+                self.emit({"type": "error", "message": "Camera check unavailable; using voice instead."})
+            self.robot.say(LINES["your_turn_camera" if watching else "your_turn"], "juno_point")
             self.robot.gesture("juno_wait")
 
-            # 4. Wait for "done"
-            word, op = self.wait_for({"done"}, self.t["confirm"])
-            if word == "done":
+            op = False
+            try:
+                # 4. Wait for the sip (camera) or "done"/"yes" (voice)
+                word, op = self.wait_for({"done"}, self.t["confirm"], sip=watching, countdown="Your turn!",
+                                         yes_after=YES_AFTER_S)
+                if not word and not self._force_alert:
+                    # 5. One silent prompt on the screen (prompt 2). No voice.
+                    self.prompts = 2
+                    self.set_state("silent_prompt")
+                    self.card(None)
+                    self.robot.show_text(SILENT_TEXT)
+                    word, op = self.wait_for({"done"}, self.t["silent"], sip=watching)
+                    self.robot.show_text(None)
+            finally:
+                if watching:
+                    self._r("stop_sip")
+            if word == "sip":
+                confirmed_by = "camera"
+            elif word == "done":
                 confirmed_by = "operator" if op else "voice"
-            elif not self._force_alert:
-                # 5. One silent prompt on the screen (prompt 2). No voice.
-                self.prompts = 2
-                self.set_state("silent_prompt")
-                self.robot.show_text(SILENT_TEXT)
-                word, op = self.wait_for({"done"}, self.t["silent"])
-                self.robot.show_text(None)
-                if word == "done":
-                    confirmed_by = "operator" if op else "voice"
 
+        self.card(None)
         if confirmed_by:
             return self._celebrate(dose, confirmed_by)
         return self._alert(dose)
 
     def _celebrate(self, dose: str, confirmed_by: str) -> dict:
         how = confirmed_by
+        photo = None
+        if confirmed_by == "camera":
+            self.robot.say(LINES["saw_sip"])
         if self.store.config.get("mode") == "photo":
-            self.robot.say(LINES["photo"])
-            photo = self.robot.take_photo()
+            if confirmed_by != "camera":
+                self.robot.say(LINES["photo"])
+            photo = self.robot.take_photo()  # uses the sip moment when there was one
             if photo:
                 self.emit({"type": "photo", "jpeg_b64": photo})
-                how = "photo"
         entry, increased = self.store.record(dose, True, how, self.prompts, self.today(), self.now())
+        if photo:
+            entry["photo"] = True
+            self.store.save()
         self.set_state("celebrate")
         n = self.store.streak
+        self.card(f"Day {n} in a row!\n" + " ".join(["*"] * min(n, 7)) if increased else "Great job!")
         line = LINES["celebrate_same_day"] if not increased else (
             LINES["celebrate_1"] if n == 1 else LINES["celebrate_n"].format(n=n))
         self.robot.say(line, "juno_high_five")
+        self.card(None)
         self.emit({"type": "streak", "streak": n})
         self.emit({"type": "log", **entry})
+        self.emit(self.store.supply_summary(self.today()))
         self.set_state("done")
         return entry
 
@@ -594,6 +791,7 @@ class JunoBrain:
                    "message": f"{when} dose not confirmed after two calm prompts. Juno has gone quiet."})
         self.emit({"type": "streak", "streak": self.store.streak})
         self.emit({"type": "log", **entry})
+        self.emit(self.store.supply_summary(self.today()))
         self.set_state("done")
         return entry
 
@@ -612,11 +810,15 @@ class JunoBrain:
                 return dose
         return None
 
-    def run_forever(self, max_doses: Optional[int] = None) -> None:
+    def run_forever(self, max_doses: Optional[int] = None, greet: bool = False) -> None:
+        if greet:
+            self.robot.say(LINES["boot"], "juno_hello")
+        self.emit(dict(self.mic_status))
         self.emit({"type": "ready"})
         self.emit_config()
         self.emit_gestures()
         self.emit({"type": "streak", "streak": self.store.streak})
+        self.emit(self.store.supply_summary(self.today()))
         self.set_state("waiting_window")
         doses = 0
         while not self.stopped:
@@ -681,10 +883,33 @@ class GigiAdapter:
         self.gigi.show_camera_feed = False
         # Privacy (design plan 3.7): Juno only needs presence, never identity.
         self.gigi.disable_face_tracking = True
+        self.sip_watcher = None
+        self._sip_frame = None
+
+        # Always-on keyword listener (falls back to Gigi's listening if unavailable).
+        from gigi.core.config import RESOURCES_DIR
+        from gigi.activities.juno.common.listener import KeywordListener
+        mic = getattr(getattr(self.gigi, "hearing", None), "mic_index", None)
+        self.listener = KeywordListener(str(RESOURCES_DIR), mic_index=mic)
+        if self.listener.start():
+            self.listen_mode, self.listen_chunk = "keywords", 1.0
+            self.listen_detail = "Always-on keyword listening (Vosk)"
+        else:
+            self.listen_mode, self.listen_chunk = "fallback", LISTEN_CHUNK
+            self.listen_detail = f"Using Gigi's normal listening ({self.listener.error})"
+            self.listener = None
+        print(f"[Juno] Microphone: {self.listen_detail}", flush=True)
 
     def say(self, text: str, gesture: Optional[str] = None) -> None:
         print(f"[Juno] say: {text} ({gesture or 'no gesture'})", flush=True)
-        self.gigi.run_character(viseme_data={"text": text, "file": None}, movement_data=gesture)
+        if self.listener:
+            self.listener.mute(True)  # never hear itself
+        try:
+            self.gigi.run_character(viseme_data={"text": text, "file": None}, movement_data=gesture)
+        finally:
+            if self.listener:
+                self.listener.mute(False)
+                self.listener.clear()
 
     def gesture(self, name_or_frames) -> None:
         """Play a gesture by name, or a list of keyframes from the editor."""
@@ -704,6 +929,15 @@ class GigiAdapter:
             print(f"[Juno] Face swap failed ({e}); it will apply on next start.", flush=True)
 
     def listen(self, seconds: float) -> str:
+        if self.listener and self.listener.running:
+            # Keep the face animating while we wait for a word.
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                phrase = self.listener.get(min(0.25, max(0.0, end - time.monotonic())))
+                if phrase:
+                    return phrase
+                self.gigi._cv_wait(0.01)
+            return ""
         h = getattr(self.gigi, "hearing", None)
         if not h:
             time.sleep(seconds)
@@ -711,6 +945,88 @@ class GigiAdapter:
         h.texts = []
         self.gigi.listen_backchannel(timeout=seconds, show_camera_feed=False)
         return " ".join(h.texts).strip()
+
+    # ---- screen overlays (the face stays visible underneath) ----
+    def _refresh(self) -> None:
+        f = getattr(self.gigi, "face", None)
+        img = getattr(f, "last_face_image", None) if f else None
+        if img is not None:
+            try:
+                f.display_face(img)
+            except Exception:
+                pass
+
+    def card(self, text: Optional[str]) -> None:
+        f = getattr(self.gigi, "face", None)
+        if f is not None:
+            f.overlay_text = text or None
+            self._refresh()
+
+    def listening(self, on: bool) -> None:
+        f = getattr(self.gigi, "face", None)
+        if f is not None:
+            f.feedback_state = "listening" if on else None
+            self._refresh()
+
+    # ---- sip check (camera mode only) ----
+    def _start_camera(self) -> bool:
+        v = getattr(self.gigi, "vision", None)
+        if not v:
+            return False
+        flags = getattr(v, "processing_flags", None)
+        if isinstance(flags, dict):
+            # Raw frames only: no face recognition, emotion or gesture models.
+            self._saved_flags = dict(flags)
+            for k in list(flags):
+                flags[k] = False
+        if not v.running:
+            v.run_vision(show_window=False)
+        return True
+
+    def _stop_camera(self) -> None:
+        v = getattr(self.gigi, "vision", None)
+        if not v:
+            return
+        try:
+            if v.running:
+                v.stop_vision()
+        finally:
+            if isinstance(getattr(v, "processing_flags", None), dict) and getattr(self, "_saved_flags", None):
+                v.processing_flags.update(self._saved_flags)
+
+    def _latest_frame(self):
+        v = getattr(self.gigi, "vision", None)
+        if not v:
+            return None
+        with v.frame_lock:
+            raw = getattr(v, "raw_frame", None)
+            return raw.copy() if raw is not None else None
+
+    def start_sip(self) -> bool:
+        from gigi.activities.juno.common.sip import SipWatcher
+        self._sip_frame = None
+        if not self._start_camera():
+            return False
+        w = SipWatcher(self._latest_frame)
+        if not w.start():
+            print(f"[Juno] {w.error}", flush=True)
+            self._stop_camera()
+            return False
+        self.sip_watcher = w
+        return True
+
+    def sip_seen(self) -> bool:
+        w = self.sip_watcher
+        return bool(w and w.seen)
+
+    def stop_sip(self) -> None:
+        w, self.sip_watcher = self.sip_watcher, None
+        if w:
+            w.stop()
+            self._sip_frame = w.best_frame
+            print(f"[Juno] Sip check: {w.frames} frames, seen={w.seen}"
+                  + (f", error={w.error}" if w.error else ""), flush=True)
+        self._stop_camera()
 
     def show_text(self, text: Optional[str]) -> None:
         face = getattr(self.gigi, "face", None)
@@ -724,15 +1040,14 @@ class GigiAdapter:
         import cv2  # robot only
         started = False
         try:
-            if not v.running:
-                v.run_vision(show_window=False)
+            frame = self._sip_frame
+            self._sip_frame = None
+            if frame is None and not v.running:
+                self._start_camera()
                 started = True
-            frame = None
             end = time.time() + 4.0
             while time.time() < end and frame is None:
-                with v.frame_lock:
-                    raw = getattr(v, "raw_frame", None)
-                    frame = raw.copy() if raw is not None else None
+                frame = self._latest_frame()
                 if frame is None:
                     time.sleep(0.1)
             if frame is None:
@@ -755,7 +1070,7 @@ class GigiAdapter:
             return None
         finally:
             if started:
-                v.stop_vision()
+                self._stop_camera()
 
     def idle(self, seconds: float) -> str:
         self.gigi._cv_wait(seconds)
@@ -764,6 +1079,10 @@ class GigiAdapter:
     def close(self) -> None:
         g = self.gigi
         try:
+            if self.listener:
+                self.listener.stop()
+            if self.sip_watcher:
+                self.sip_watcher.stop()
             if getattr(g, "movement", None):
                 g.movement.release()
             if getattr(g, "vision", None) and g.vision.running:
@@ -789,8 +1108,9 @@ def main() -> None:
     start_control_listener(commands)
     robot = GigiAdapter(store.config.get("face", "pup"))
     brain = JunoBrain(robot, store, print_event, commands)
+    greet = "--no-greeting" not in sys.argv[1:]
     try:
-        brain.run_forever()
+        brain.run_forever(greet=greet)
     except (Stopped, KeyboardInterrupt):
         print("[Juno] Stopping.", flush=True)
     finally:

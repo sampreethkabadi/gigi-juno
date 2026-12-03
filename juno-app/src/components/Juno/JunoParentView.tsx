@@ -1,7 +1,7 @@
-import React from 'react';
-import { Image, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import React, { useState } from 'react';
+import { Image, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { ConnectionStatus } from '../../types';
-import { ConfirmMode, JunoLogEntry } from './junoProtocol';
+import { ConfirmMode, HOW_LABELS, JunoLogEntry, Supply } from './junoProtocol';
 import { JunoStore } from './useJunoStore';
 import { C, js } from './junoStyles';
 
@@ -24,14 +24,38 @@ const isToday = (iso: string) => {
 };
 
 const MODES: { key: ConfirmMode | 'clip'; label: string; detail: string; available: boolean }[] = [
-  { key: 'voice', label: 'Say "done"', detail: 'Camera stays off. Most private.', available: true },
-  { key: 'photo', label: 'One photo', detail: 'One picture from the dose window only.', available: true },
+  { key: 'voice', label: 'Voice only', detail: 'Child says "done". Camera stays off. Most private.', available: true },
+  { key: 'photo', label: 'Camera check', detail: 'Juno watches for the sip and sends one photo.', available: true },
   { key: 'clip', label: 'Short clip', detail: 'Not in this prototype.', available: false },
 ];
 
+const fmtDay = (ymd: string | null) => {
+  if (!ymd) return '';
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+};
+
+/** One sentence explaining a count check, or null. */
+export function checkMessage(s: Supply | null): { text: string; ok: boolean } | null {
+  const c = s?.last_check;
+  if (!c || c.diff === null || c.expected === null) return null;
+  if (c.diff === 0) return { text: `Count matches Juno's log (${c.counted} left).`, ok: true };
+  const n = Math.abs(c.diff);
+  const doses = n === 1 ? 'dose' : 'doses';
+  return c.diff > 0
+    ? { text: `${n} more ${doses} left than expected (${c.counted} counted, ${c.expected} expected). ${n === 1 ? 'A dose' : `${n} doses`} Juno logged may not have been taken.`, ok: false }
+    : { text: `${n} fewer ${doses} left than expected (${c.counted} counted, ${c.expected} expected). Medicine was used without Juno logging it, or some was lost.`, ok: false };
+}
+
 export const JunoParentView: React.FC<Props> = ({ juno, connectionStatus, sendJsonCommand }) => {
   const connected = connectionStatus === 'connected';
+  const [refill, setRefill] = useState('');
+  const [count, setCount] = useState('');
   const today = juno.log.filter((e) => isToday(e.time));
+  const sendJuno = (action: string, extra: Record<string, any>) => {
+    if (connected) void sendJsonCommand({ command: 'juno', action, ...extra });
+  };
+  const check = checkMessage(juno.supply);
   const latest: JunoLogEntry | undefined = juno.log[0];
 
   const setMode = (m: ConfirmMode) => {
@@ -92,6 +116,52 @@ export const JunoParentView: React.FC<Props> = ({ juno, connectionStatus, sendJs
         )}
       </View>
 
+      {/* Medicine count */}
+      <View style={js.section}>
+        <Text style={js.h2}>Medicine count</Text>
+        <View style={[js.row, { gap: 40, alignItems: 'flex-start', marginBottom: 12 }]}>
+          <View>
+            <Text style={js.note}>Doses left</Text>
+            <Text style={js.bigNumber}>{juno.supply?.doses_left ?? '–'}</Text>
+            {juno.supply?.runs_out && <Text style={js.note}>Runs out about {fmtDay(juno.supply.runs_out)}</Text>}
+          </View>
+          <View style={{ flex: 1, minWidth: 260 }}>
+            {check ? (
+              <View style={[js.banner, { backgroundColor: check.ok ? C.goodSoft : C.warnSoft, borderColor: check.ok ? C.good : C.warn }]}>
+                <Text style={js.body}>{check.text}</Text>
+              </View>
+            ) : (
+              <Text style={js.note}>
+                Each dose Juno confirms takes one off the count. Count the medicine now and then: if the count and Juno's log
+                disagree, you'll see it here.
+              </Text>
+            )}
+          </View>
+        </View>
+        <View style={[js.row, { marginBottom: 8 }]}>
+          <Text style={[js.body, { width: 150 }]}>New bottle</Text>
+          <TextInput style={[js.input, { minWidth: 90, width: 90 }]} value={refill} onChangeText={setRefill} keyboardType="numeric" placeholder="30" placeholderTextColor={C.quiet} accessibilityLabel="Doses in the new bottle" />
+          <TouchableOpacity
+            style={[js.btn, (!connected || !refill) && js.btnDisabled]}
+            onPress={connected && refill ? () => { sendJuno('set_supply', { doses: Number(refill) }); setRefill(''); } : undefined}
+            accessibilityRole="button"
+          >
+            <Text style={js.btnText}>Set doses</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={js.row}>
+          <Text style={[js.body, { width: 150 }]}>I counted</Text>
+          <TextInput style={[js.input, { minWidth: 90, width: 90 }]} value={count} onChangeText={setCount} keyboardType="numeric" placeholder="12" placeholderTextColor={C.quiet} accessibilityLabel="Doses counted" />
+          <TouchableOpacity
+            style={[js.btn, (!connected || !count) && js.btnDisabled]}
+            onPress={connected && count ? () => { sendJuno('count_check', { counted: Number(count) }); setCount(''); } : undefined}
+            accessibilityRole="button"
+          >
+            <Text style={js.btnText}>Check count</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
       {/* Confirmation setting */}
       <View style={js.section}>
         <Text style={js.h2}>How Juno confirms a dose</Text>
@@ -135,8 +205,8 @@ export const JunoParentView: React.FC<Props> = ({ juno, connectionStatus, sendJs
               <Text style={[js.th, { flex: 2 }]}>When</Text>
               <Text style={[js.th, { flex: 1.2 }]}>Dose</Text>
               <Text style={[js.th, { flex: 1.6 }]}>Result</Text>
-              <Text style={[js.th, { flex: 1.2 }]}>How</Text>
-              <Text style={[js.th, { flex: 1 }]}>Prompts</Text>
+              <Text style={[js.th, { flex: 2.2 }]}>How</Text>
+              <Text style={[js.th, { flex: 0.8 }]}>Prompts</Text>
             </View>
             {juno.log.map((e) => (
               <View key={e.id} style={js.tableRow}>
@@ -145,15 +215,38 @@ export const JunoParentView: React.FC<Props> = ({ juno, connectionStatus, sendJs
                 <Text style={[js.td, { flex: 1.6, color: e.result === 'confirmed' ? C.good : C.bad, fontWeight: '600' }]}>
                   {e.result === 'confirmed' ? 'Confirmed' : 'Not confirmed'}
                 </Text>
-                <Text style={[js.td, { flex: 1.2 }]}>{e.mode}</Text>
-                <Text style={[js.td, { flex: 1 }]}>{e.prompts}</Text>
+                <View style={{ flex: 2.2, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                  <Text style={js.td}>
+                    {e.result === 'confirmed' ? HOW_LABELS[e.mode] || e.mode : '–'}
+                    {e.photo ? ' · photo' : ''}
+                  </Text>
+                  {e.result === 'confirmed' && e.mode !== 'camera' && (
+                    e.parent_confirmed ? (
+                      <Text style={[js.td, { color: C.good, fontWeight: '600' }]}>✓ parent</Text>
+                    ) : (
+                      <TouchableOpacity
+                        onPress={() => {
+                          juno.confirmLocal(e.id);
+                          sendJuno('parent_confirm', { id: e.id });
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Confirm ${e.dose} dose`}
+                        style={[js.btn, { paddingVertical: 2, paddingHorizontal: 8 }]}
+                      >
+                        <Text style={[js.btnText, { fontSize: 12 }]}>Confirm</Text>
+                      </TouchableOpacity>
+                    )
+                  )}
+                </View>
+                <Text style={[js.td, { flex: 0.8 }]}>{e.prompts}</Text>
               </View>
             ))}
           </View>
         )}
         {latest && (
           <Text style={[js.note, { marginTop: 12 }]}>
-            "Confirmed" means the routine was completed, not that the medicine was swallowed.
+            Juno confirms the routine happened (a sip seen, or "done" said). It can't prove the medicine was swallowed; the
+            medicine count above catches doses that were logged but not taken.
           </Text>
         )}
       </View>

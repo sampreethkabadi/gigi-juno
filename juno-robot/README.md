@@ -2,10 +2,13 @@
 
 This installs Juno on the robot **without touching anything Bluetooth-related**. No git, no `Setup/`, no `/etc`, no service files, no pairing settings, and no calibration file.
 
-It changes exactly two things:
+It changes exactly three things:
 
-1. Adds `src/gigi/activities/juno/`: the Juno routine and its 6 gestures (a new folder).
-2. Patches `src/gigi/core/daemon.py` with about 40 lines: the `juno` command and the event relay to the website.
+1. Adds `src/gigi/activities/juno/`: the Juno routine, gestures, faces, keyword listener and sip check (a new folder).
+2. Patches `src/gigi/core/daemon.py` (about 60 lines): the `juno` command, the event relay to the website, and the option to make Juno the power-on activity.
+3. Creates `data/juno/home_activity`, so the robot starts Juno instead of Gigi's alive mode at power-on. Use `--no-home` to skip this; delete the file, or pick "Start Gigi" on the website, to switch back.
+
+Upgrading from an earlier Juno install re-applies the full patch to the professor's original `daemon.py` (kept in `~/juno_backups` by the first install). It never patches on top of an older patch.
 
 `install.sh --check` looks without changing anything. The installer backs up first and can undo.
 

@@ -695,6 +695,15 @@ function AppContent({
   const [tcpPort] = useState('8888');
   const [wsPort] = useState('8889');
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('disconnected');
+  // Juno may already be running (it starts at power-on): ask it for its state.
+  useEffect(() => {
+    if (connectionStatus === 'connected') {
+      const t = setTimeout(() => void sendJsonCommand({ command: 'juno', action: 'hello' }), 800);
+      return () => clearTimeout(t);
+    }
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionStatus]);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [scripts, setScripts] = useState<ScriptItem[]>([]);
   const [selectedScript, setSelectedScript] = useState<string | null>(null);

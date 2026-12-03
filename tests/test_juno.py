@@ -102,7 +102,11 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(c("later please"), "later")
         self.assertEqual(c("not now"), "later")
         self.assertEqual(c("now"), "now")
-        self.assertEqual(c("okay"), "now")
+        self.assertEqual(c("okay"), "yes")
+        self.assertEqual(c("yeah"), "yes")
+        self.assertEqual(c("ready"), "now")
+        self.assertEqual(c("I took it"), "done")
+        self.assertEqual(c("no"), "later")
         self.assertEqual(c("puppy"), "pup")
         self.assertIsNone(c(""))
         self.assertIsNone(c("banana"))
@@ -188,16 +192,38 @@ class TestRoutine(unittest.TestCase):
         self.assertEqual(len([e for e in events if e["type"] == "alert"]), 1)
 
     def test_no_false_dose_taken(self):
-        # Words that are not "done" must never confirm a dose.
-        brain, robot, _, _, _ = make(["now", "yes", "okay", "banana", "I don't know", "later", "no"] * 5)
+        # Words that don't mean "I finished" must never confirm a dose.
+        brain, robot, _, _, _ = make(["now", "ready", "banana", "I don't know", "later", "no", "puppy"] * 5)
         entry = brain.run_dose("morning")
         self.assertEqual(entry["result"], "not_confirmed")
+
+    def test_yes_counts_as_done_after_a_moment(self):
+        # choose: "now"; confirm: "yes" right away is ignored (agreement), "yes" later counts.
+        brain, robot, _, events, _ = make(["now", "yes", "", "", "yes"])
+        brain.listen_chunk = 1.0
+        entry = brain.run_dose("morning")
+        self.assertEqual(entry["result"], "confirmed")
+        self.assertEqual(entry["mode"], "voice")
+        heard = [e for e in events if e["type"] == "heard"]
+        self.assertEqual(len(heard), 3)  # now, early yes (ignored), later yes
+
+    def test_early_yes_alone_does_not_confirm(self):
+        brain, robot, _, _, _ = make(["now", "yes"])
+        brain.listen_chunk = 1.0
+        entry = brain.run_dose("morning")
+        self.assertEqual(entry["result"], "not_confirmed")
+
+    def test_yes_at_choice_means_now(self):
+        brain, robot, _, events, _ = make(["yes", "done"])
+        brain.run_dose("morning")
+        self.assertNotIn("later_wait", states(events))
 
     def test_photo_mode_takes_one_photo(self):
         brain, robot, _, events, _ = make(["now", "done"], config={"mode": "photo"})
         entry = brain.run_dose("morning")
         self.assertEqual(robot.photos, 1)
-        self.assertEqual(entry["mode"], "photo")
+        self.assertEqual(entry["mode"], "voice")
+        self.assertTrue(entry["photo"])
         self.assertEqual(len([e for e in events if e["type"] == "photo"]), 1)
 
     def test_voice_mode_never_uses_camera(self):
@@ -295,7 +321,7 @@ class TestLoopAndSchedule(unittest.TestCase):
         brain, robot, _, events, commands = make(["now", "done"])
         commands.put({"action": "start_dose", "dose": "bedtime"})
         brain.run_forever(max_doses=1)
-        self.assertEqual(events[1]["type"], "config")
+        self.assertEqual(events[2]["type"], "config")
         self.assertEqual(states(events)[0], "waiting_window")
         self.assertEqual([e for e in events if e["type"] == "log"][0]["dose"], "bedtime")
 
@@ -431,7 +457,8 @@ class TestClock(unittest.TestCase):
         brain, robot, _, events, commands = make(["now", "done"])
         commands.put({"action": "start_dose"})
         brain.run_forever(max_doses=1)
-        self.assertEqual(events[0], {"type": "ready"})
+        self.assertEqual(events[0]["type"], "mic")
+        self.assertEqual(events[1], {"type": "ready"})
 
 
 class TestFaces(unittest.TestCase):
@@ -470,6 +497,263 @@ class TestFaces(unittest.TestCase):
         for needed in ("idle", "blink", "look_left", "look_right", "look_up", "look_down"):
             self.assertIn(needed, seq)  # Gigi randomly requests looks when face tracking is off
         self.assertIn("talk", dict(table["juno_pup"]["part_sequence"]["Mouth"]))
+
+
+def _load(name, rel):
+    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod  # needed for dataclasses
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sipmod = _load("juno_sip", "src/gigi/activities/juno/common/sip.py")
+listenmod = _load("juno_listener", "src/gigi/activities/juno/common/listener.py")
+
+
+class TestSipTracker(unittest.TestCase):
+    FACE = (0.4, 0.2, 0.6, 0.5)  # face box in image coordinates
+    MOUTH = (0.5, 0.45)          # a point near the mouth
+    AWAY = (0.9, 0.9)            # hand on the table
+
+    def run_seq(self, seq, tracker=None):
+        t = tracker or sipmod.SipTracker()
+        out = False
+        for time_s, face, pts in seq:
+            out = t.update(time_s, face, pts)
+        return out
+
+    def test_hand_held_at_mouth_is_a_sip(self):
+        seq = [(i * 0.125, self.FACE, [self.MOUTH]) for i in range(10)]  # 1.1 s
+        self.assertTrue(self.run_seq(seq))
+
+    def test_quick_wave_past_face_is_not(self):
+        seq = [(0.0, self.FACE, [self.MOUTH]), (0.2, self.FACE, [self.MOUTH]), (0.6, self.FACE, [self.AWAY]),
+               (1.4, self.FACE, [self.AWAY])]
+        self.assertFalse(self.run_seq(seq))
+
+    def test_hand_on_table_is_not(self):
+        self.assertFalse(self.run_seq([(i * 0.1, self.FACE, [self.AWAY]) for i in range(30)]))
+
+    def test_cup_hiding_face_still_counts(self):
+        # Face seen once, then hidden by the cup while the hand stays at the mouth.
+        seq = [(0.0, self.FACE, [])] + [(0.1 + i * 0.125, None, [self.MOUTH]) for i in range(9)]
+        self.assertTrue(self.run_seq(seq))
+
+    def test_face_memory_expires(self):
+        seq = [(0.0, self.FACE, [])] + [(3.0 + i * 0.125, None, [self.MOUTH]) for i in range(10)]
+        self.assertFalse(self.run_seq(seq))
+
+    def test_one_missed_frame_does_not_reset(self):
+        seq = [(i * 0.125, self.FACE, [] if i == 4 else [self.MOUTH]) for i in range(9)]
+        self.assertTrue(self.run_seq(seq))
+
+    def test_no_face_ever_is_not(self):
+        self.assertFalse(self.run_seq([(i * 0.1, None, [self.MOUTH]) for i in range(30)]))
+
+
+class TestListenerGrammar(unittest.TestCase):
+    def test_every_grammar_phrase_means_something(self):
+        for phrase in listenmod.GRAMMAR:
+            self.assertIsNotNone(juno.classify(phrase), phrase)
+
+    def test_mute_tail(self):
+        l = listenmod.KeywordListener("/nonexistent")
+        l.mute(True)
+        self.assertTrue(l.is_muted())
+        l.mute(False)
+        self.assertTrue(l.is_muted())  # short echo tail
+        time.sleep(listenmod.MUTE_TAIL_S + 0.05)
+        self.assertFalse(l.is_muted())
+
+    def test_missing_model_falls_back(self):
+        l = listenmod.KeywordListener("/nonexistent")
+        self.assertFalse(l.start())
+        self.assertTrue(l.error)
+
+
+class SipRobot(FakeRobot):
+    """FakeRobot with the optional screen and camera features."""
+
+    def __init__(self, clock, utterances=(), sip_after_listens=None, sip_ok=True):
+        super().__init__(clock, utterances)
+        self.cards, self.ears = [], []
+        self.sip_after = sip_after_listens
+        self.sip_ok = sip_ok
+        self.watching = False
+        self.sip_starts = 0
+
+    def card(self, text):
+        self.cards.append(text)
+
+    def listening(self, on):
+        self.ears.append(on)
+
+    def start_sip(self):
+        self.sip_starts += 1
+        self.watching = self.sip_ok
+        return self.sip_ok
+
+    def sip_seen(self):
+        return self.watching and self.sip_after is not None and self.listens >= self.sip_after
+
+    def stop_sip(self):
+        self.watching = False
+
+
+def make_sip(utterances=(), **kw):
+    clock = FakeClock()
+    robot = SipRobot(clock, utterances, **kw)
+    store = juno.JunoStore(None)
+    store.config["mode"] = "photo"
+    events, q = [], queue.Queue()
+    return juno.JunoBrain(robot, store, events.append, q, clock=clock), robot, store, events
+
+
+class TestCameraRoutine(unittest.TestCase):
+    def test_sip_confirms_dose(self):
+        brain, robot, store, events = make_sip(["now"], sip_after_listens=3)
+        entry = brain.run_dose("morning")
+        self.assertEqual(entry["result"], "confirmed")
+        self.assertEqual(entry["mode"], "camera")
+        self.assertIn(juno.LINES["saw_sip"], robot.said)
+        self.assertIn(juno.LINES["your_turn_camera"], robot.said)
+        self.assertFalse(robot.watching)  # camera turned off again
+        self.assertTrue(entry.get("photo"))
+
+    def test_no_sip_still_accepts_done(self):
+        brain, robot, _, _ = make_sip(["now", "", "", "", "done"], sip_after_listens=None)
+        entry = brain.run_dose("morning")
+        self.assertEqual(entry["mode"], "voice")
+
+    def test_camera_failure_falls_back_to_voice(self):
+        brain, robot, _, events = make_sip(["now", "done"], sip_ok=False)
+        entry = brain.run_dose("morning")
+        self.assertEqual(entry["result"], "confirmed")
+        self.assertIn(juno.LINES["your_turn"], robot.said)
+        self.assertTrue(any(e["type"] == "error" and "voice" in e["message"] for e in events))
+
+    def test_voice_mode_never_starts_camera(self):
+        brain, robot, store, _ = make_sip(["now", "done"])
+        store.config["mode"] = "voice"
+        brain.run_dose("morning")
+        self.assertEqual(robot.sip_starts, 0)
+
+    def test_cards_and_listening_icon(self):
+        brain, robot, _, _ = make_sip(["now", "done"])
+        brain.store.config["mode"] = "voice"
+        brain.run_dose("morning")
+        shown = [c for c in robot.cards if c]
+        self.assertEqual(shown[0], juno.CARDS["greet"])
+        self.assertIn(juno.CARDS["choose"], shown)
+        self.assertTrue(any(c.startswith("Your turn!\n0:") for c in shown))  # countdown
+        self.assertTrue(any(c.startswith("Day 1 in a row!") for c in shown))
+        self.assertIsNone(robot.cards[-1])  # cleared at the end
+        self.assertTrue(robot.ears[0] and robot.ears[-1] is False)
+        for c in shown:
+            self.assertTrue(c.isascii(), c)  # robot font is ASCII only
+
+    def test_my_turn_mime_before_pointing(self):
+        brain, robot, _, _ = make_sip(["now", "done"])
+        brain.store.config["mode"] = "voice"
+        brain.run_dose("morning")
+        i = robot.said.index(juno.LINES["my_turn"])
+        self.assertEqual(robot.said[i + 1], juno.LINES["gulp"])
+        self.assertEqual(robot.gestures[2:4], ["juno_my_turn", "juno_point"])
+
+    def test_child_name_in_greeting(self):
+        brain, robot, _, _ = make_sip(["now", "done"])
+        brain.handle_command({"action": "set", "child_name": "Maya<script>"})
+        brain.run_dose("bedtime")
+        self.assertEqual(robot.said[0], "Good evening, Mayascript! It's medicine time.")
+
+
+class TestSupplyAndParent(unittest.TestCase):
+    def test_refill_countdown_and_runs_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            brain, robot, store, events, _ = make(["now", "done"], store_dir=d)
+            brain.handle_command({"action": "set_supply", "doses": 10})
+            brain.run_dose("morning")
+            sup = [e for e in events if e["type"] == "supply"][-1]
+            self.assertEqual(sup["doses_left"], 9)
+            self.assertEqual(sup["per_day"], 2)
+            self.assertEqual(sup["runs_out"], "2026-12-12")  # 9 doses / 2 a day = 4 days from Dec 8
+            store2 = juno.JunoStore(Path(d))
+            self.assertEqual(store2.supply["doses_left"], 9)  # survives restart
+
+    def test_missed_dose_does_not_use_medicine(self):
+        brain, robot, store, events, _ = make([])
+        brain.handle_command({"action": "set_supply", "doses": 10})
+        brain.run_dose("morning")
+        self.assertEqual(store.supply["doses_left"], 10)
+
+    def test_count_check_flags_mismatch(self):
+        brain, robot, store, events, _ = make(["now", "done"])
+        brain.handle_command({"action": "set_supply", "doses": 10})
+        brain.run_dose("morning")  # Juno expects 9 left
+        brain.handle_command({"action": "count_check", "counted": 10})
+        check = [e for e in events if e["type"] == "supply"][-1]["last_check"]
+        self.assertEqual((check["expected"], check["counted"], check["diff"]), (9, 10, 1))
+        self.assertEqual(store.supply["doses_left"], 10)  # the hand count becomes the truth
+
+    def test_bad_numbers_rejected(self):
+        brain, _, store, events, _ = make()
+        for bad in ({"action": "set_supply", "doses": "lots"}, {"action": "count_check", "counted": -3}):
+            brain.handle_command(bad)
+            self.assertEqual(events[-1]["type"], "error")
+        self.assertIsNone(store.supply["doses_left"])
+
+    def test_parent_confirm(self):
+        brain, robot, store, events, _ = make(["now", "done"])
+        entry = brain.run_dose("morning")
+        brain.handle_command({"action": "parent_confirm", "id": entry["id"]})
+        self.assertEqual(events[-1], {"type": "log_update", "id": entry["id"], "parent_confirmed": True})
+        self.assertTrue(store.log[-1]["parent_confirmed"])
+        n = len(events)
+        brain.handle_command({"action": "parent_confirm", "id": "nope"})
+        self.assertEqual(len(events), n)
+
+    def test_entries_have_unique_ids(self):
+        brain, *_ = make(["now", "done", "now", "done"])
+        a = brain.run_dose("morning")
+        b = brain.run_dose("bedtime")
+        self.assertNotEqual(a["id"], b["id"])
+
+
+class TestHelloAndHome(unittest.TestCase):
+    def test_hello_sends_full_picture(self):
+        brain, robot, store, events, _ = make(["now", "done"])
+        brain.run_dose("morning")
+        brain.state = "waiting_window"
+        events.clear()
+        brain.handle_command({"action": "hello"})
+        types = [e["type"] for e in events]
+        for t in ("ready", "config", "gestures", "streak", "supply", "log_full", "mic"):
+            self.assertIn(t, types)
+        self.assertEqual(len([e for e in events if e["type"] == "log_full"][0]["entries"]), 1)
+
+    def test_hello_mid_routine_reports_state(self):
+        brain, _, _, events, _ = make()
+        brain.state = "wait_confirm"
+        brain.handle_command({"action": "hello"})
+        self.assertEqual(events[0]["type"], "state")
+        self.assertEqual(events[0]["state"], "wait_confirm")
+
+    def test_power_on_flag(self):
+        with tempfile.TemporaryDirectory() as d:
+            brain, _, _, events, _ = make(store_dir=d)
+            brain.handle_command({"action": "set", "home": True})
+            self.assertTrue((Path(d) / "home_activity").exists())
+            self.assertTrue(events[-1]["home"])
+            brain.handle_command({"action": "set", "home": False})
+            self.assertFalse((Path(d) / "home_activity").exists())
+            self.assertFalse(events[-1]["home"])
+
+    def test_boot_greeting(self):
+        brain, robot, _, events, commands = make(["now", "done"])
+        commands.put({"action": "start_dose"})
+        brain.run_forever(max_doses=1, greet=True)
+        self.assertEqual(robot.said[0], juno.LINES["boot"])
 
 
 class TestControlChannel(unittest.TestCase):
