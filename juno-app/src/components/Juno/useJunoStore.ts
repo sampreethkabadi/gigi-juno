@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ConfirmMode,
   GestureDefs,
+  Supply,
   JunoFace,
   JunoLogEntry,
   JunoState,
@@ -70,6 +71,11 @@ export interface JunoStore {
   gestureDefaults: GestureDefs | null;
   lastError: string | null;
   lastSaved: string | null;
+  supply: Supply | null;
+  mic: { mode: string; detail: string } | null;
+  childName: string;
+  home: boolean;
+  confirmLocal: (id: string) => void;
   handleEvent: (msg: any) => void;
   observeDaemon: (msg: any) => void;
   setLocalState: (s: JunoState) => void;
@@ -79,6 +85,19 @@ export interface JunoStore {
   dismissAlert: () => void;
   clearLog: () => void;
   loadSampleData: () => void;
+}
+
+function toEntry(msg: any): JunoLogEntry {
+  return {
+    id: String(msg.id || newId()),
+    time: msg.time || new Date().toISOString(),
+    dose: msg.dose || 'dose',
+    result: msg.result === 'confirmed' ? 'confirmed' : 'not_confirmed',
+    mode: msg.mode || 'voice',
+    prompts: typeof msg.prompts === 'number' ? msg.prompts : 0,
+    photo: !!msg.photo,
+    parent_confirmed: !!msg.parent_confirmed,
+  };
 }
 
 let idCounter = 0;
@@ -102,6 +121,10 @@ export function useJunoStore(): JunoStore {
   const [gestureDefaults, setGestureDefaults] = useState<GestureDefs | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
   const [lastSaved, setLastSaved] = useState<string | null>(null);
+  const [supply, setSupply] = useState<Supply | null>(null);
+  const [mic, setMic] = useState<{ mode: string; detail: string } | null>(null);
+  const [childName, setChildName] = useState('');
+  const [home, setHome] = useState(false);
 
   useEffect(() => {
     savePersisted({ log, streak, mode, face, demoTiming });
@@ -110,6 +133,15 @@ export function useJunoStore(): JunoStore {
   // Uses functional updates only, so it is safe to call from listeners that
   // captured an older render (the transport callbacks in App.tsx do this).
   const handleEvent = useCallback((msg: any) => {
+    if (msg && msg.status === 'juno_error') {
+      // e.g. the reply to "hello" when Juno isn't running on the robot
+      if (/not running/i.test(String(msg.message || ''))) {
+        setState((prev) => (prev === 'loading' ? prev : 'idle'));
+      } else {
+        setLastError(String(msg.message || 'Juno error'));
+      }
+      return;
+    }
     if (!msg || msg.status !== 'juno_event') return;
     switch (msg.type) {
       case 'state':
@@ -129,17 +161,29 @@ export function useJunoStore(): JunoStore {
         if (typeof msg.word === 'string') setLastHeard(msg.word);
         break;
       case 'log':
-        setLog((prev) => [
-          {
-            id: newId(),
-            time: msg.time || new Date().toISOString(),
-            dose: msg.dose || 'dose',
-            result: msg.result === 'confirmed' ? 'confirmed' : 'not_confirmed',
-            mode: msg.mode || 'voice',
-            prompts: typeof msg.prompts === 'number' ? msg.prompts : 0,
-          },
-          ...prev,
-        ]);
+        setLog((prev) => {
+          const entry = toEntry(msg);
+          return [entry, ...prev.filter((e) => e.id !== entry.id)];
+        });
+        break;
+      case 'log_full':
+        if (Array.isArray(msg.entries)) setLog(msg.entries.map(toEntry).reverse());
+        break;
+      case 'log_update':
+        setLog((prev) => prev.map((e) => (e.id === msg.id ? { ...e, parent_confirmed: !!msg.parent_confirmed } : e)));
+        break;
+      case 'supply':
+        setSupply({
+          doses_left: typeof msg.doses_left === 'number' ? msg.doses_left : null,
+          per_day: typeof msg.per_day === 'number' ? msg.per_day : 2,
+          runs_out: msg.runs_out || null,
+          refill_amount: typeof msg.refill_amount === 'number' ? msg.refill_amount : null,
+          refilled_at: msg.refilled_at || null,
+          last_check: msg.last_check || null,
+        });
+        break;
+      case 'mic':
+        setMic({ mode: String(msg.mode || ''), detail: String(msg.detail || '') });
         break;
       case 'alert':
         setAlert({
@@ -171,6 +215,8 @@ export function useJunoStore(): JunoStore {
         if (msg.mode === 'voice' || msg.mode === 'photo') setMode(msg.mode);
         if (msg.face === 'pup' || msg.face === 'cat' || msg.face === 'bear') setFace(msg.face);
         if (typeof msg.demo_timing === 'boolean') setDemoTiming(msg.demo_timing);
+        if (typeof msg.child_name === 'string') setChildName(msg.child_name);
+        if (typeof msg.home === 'boolean') setHome(msg.home);
         break;
       default:
         break;
@@ -201,13 +247,22 @@ export function useJunoStore(): JunoStore {
       return d.toISOString();
     };
     setLog([
-      { id: newId(), time: at(0, 8), dose: 'morning', result: 'confirmed', mode: 'voice', prompts: 1 },
+      { id: newId(), time: at(0, 8), dose: 'morning', result: 'confirmed', mode: 'camera', prompts: 1, photo: true },
       { id: newId(), time: at(1, 20), dose: 'bedtime', result: 'confirmed', mode: 'voice', prompts: 2 },
       { id: newId(), time: at(1, 8), dose: 'morning', result: 'not_confirmed', mode: 'voice', prompts: 2 },
-      { id: newId(), time: at(2, 20), dose: 'bedtime', result: 'confirmed', mode: 'photo', prompts: 1 },
-      { id: newId(), time: at(2, 8), dose: 'morning', result: 'confirmed', mode: 'voice', prompts: 1 },
+      { id: newId(), time: at(2, 20), dose: 'bedtime', result: 'confirmed', mode: 'voice', prompts: 1, parent_confirmed: true },
+      { id: newId(), time: at(2, 8), dose: 'morning', result: 'confirmed', mode: 'camera', prompts: 1 },
     ]);
     setStreak(2);
+    const runs = new Date(now + 6 * day);
+    setSupply({
+      doses_left: 13,
+      per_day: 2,
+      runs_out: `${runs.getFullYear()}-${String(runs.getMonth() + 1).padStart(2, '0')}-${String(runs.getDate()).padStart(2, '0')}`,
+      refill_amount: 20,
+      refilled_at: at(4, 9),
+      last_check: { time: at(0, 9), counted: 14, expected: 13, diff: 1 },
+    });
     setAlert({ message: 'Morning dose not confirmed after two calm prompts. Juno has gone quiet.', time: at(1, 8) });
   }, []);
 
@@ -230,6 +285,12 @@ export function useJunoStore(): JunoStore {
     gestureDefaults,
     lastError,
     lastSaved,
+    supply,
+    mic,
+    childName,
+    home,
+    confirmLocal: (id: string) =>
+      setLog((prev) => prev.map((e) => (e.id === id ? { ...e, parent_confirmed: true } : e))),
     handleEvent,
     observeDaemon,
     setLocalState: setState,
@@ -241,6 +302,7 @@ export function useJunoStore(): JunoStore {
       setLog([]);
       setStreak(0);
       setAlert(null);
+      setSupply(null);
     },
     loadSampleData,
   };

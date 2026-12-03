@@ -19,7 +19,15 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DAEMON="$REPO/src/gigi/core/daemon.py"
 JUNO_DIR="$REPO/src/gigi/activities/juno"
 BACKUP_ROOT="$HOME/juno_backups"
-MODE="${1:-install}"
+MODE="install"
+HOME_ON=1
+for a in "$@"; do
+  case "$a" in
+    --check|--undo) MODE="$a" ;;
+    --no-home) HOME_ON=0 ;;
+  esac
+done
+HOME_FLAG="$REPO/data/juno/home_activity"
 
 say()  { printf '%s\n' "$*"; }
 ok()   { printf '  [ok]   %s\n' "$*"; }
@@ -48,6 +56,7 @@ if [ "$MODE" = "--undo" ]; then
   [ -n "$LAST" ] || fail "No original (pre-Juno) daemon.py backup found in $BACKUP_ROOT."
   cp "$LAST/daemon.py" "$DAEMON"
   rm -rf "$JUNO_DIR"
+  rm -f "$HOME_FLAG"
   ok "Restored daemon.py from $LAST and removed the Juno folder."
   say "Restart to apply: sudo reboot   (or: sudo systemctl restart gigi-bluetooth.service)"
   exit 0
@@ -63,18 +72,36 @@ else
   fail "daemon.py looks like the old Sep 28 version. The patch was made for the professor's Dec 1 daemon. Stop and send this output to Claude."
 fi
 
-ALREADY=0
-if grep -q "JUNO_EVENT_PREFIX" "$DAEMON"; then
-  ALREADY=1
-  ok "Juno bridge is already in daemon.py"
-else
-  if (cd "$REPO" && patch -p1 --dry-run --silent < "$HERE/daemon_juno.patch" >/dev/null 2>&1); then
-    ok "Juno patch fits this daemon.py cleanly"
+# Daemon states: current (v2) / older Juno bridge (v1) / not patched yet.
+# For v1 we re-apply the full patch to the professor's ORIGINAL daemon.py
+# (kept in ~/juno_backups by the first install), never patch on top of v1.
+DAEMON_STATE="none"
+PATCH_BASE="$DAEMON"
+if grep -q "JUNO_BRIDGE_VERSION = 2" "$DAEMON"; then
+  DAEMON_STATE="current"
+  ok "Juno bridge in daemon.py is up to date"
+elif grep -q "JUNO_EVENT_PREFIX" "$DAEMON"; then
+  DAEMON_STATE="upgrade"
+  ORIG=""
+  for d in $(ls -1d "$BACKUP_ROOT"/*/ 2>/dev/null | sort -r); do
+    if [ -f "$d/daemon.py" ] && ! grep -q "JUNO_EVENT_PREFIX" "$d/daemon.py"; then ORIG="$d/daemon.py"; break; fi
+  done
+  [ -n "$ORIG" ] || fail "Older Juno bridge found, but no original daemon.py backup in $BACKUP_ROOT. Nothing was changed. Send this output to Claude."
+  PATCH_BASE="$ORIG"
+  ok "Older Juno bridge found; will upgrade it using the original from $ORIG"
+fi
+if [ "$DAEMON_STATE" != "current" ]; then
+  TMP_D="$(mktemp)"
+  cp "$PATCH_BASE" "$TMP_D"
+  if patch --silent "$TMP_D" < "$HERE/daemon_juno.patch" >/dev/null 2>&1 && "$PY" -m py_compile "$TMP_D" 2>/dev/null; then
+    ok "Juno patch fits cleanly"
   else
+    rm -f "$TMP_D"
     fail "Juno patch does NOT fit this daemon.py (the professor's version differs). Nothing was changed. Send this output to Claude."
   fi
 fi
 
+if [ "$HOME_ON" = "1" ]; then ok "Juno will be the power-on activity (instead of Gigi's alive mode)"; else ok "Power-on activity unchanged (--no-home)"; fi
 if [ -d "$JUNO_DIR" ]; then ok "Juno folder exists (will be refreshed)"; else ok "Juno folder will be added"; fi
 
 if [ "$MODE" = "--check" ]; then
@@ -91,18 +118,24 @@ cp "$DAEMON" "$BK/daemon.py"
 [ -d "$JUNO_DIR" ] && cp -r "$JUNO_DIR" "$BK/juno_old"
 say "-- Backup saved to $BK"
 
-if [ "$ALREADY" = "0" ]; then
-  (cd "$REPO" && patch -p1 --silent < "$HERE/daemon_juno.patch")
-  ok "Patched daemon.py"
+if [ "$DAEMON_STATE" != "current" ]; then
+  cp "$TMP_D" "$DAEMON"
+  rm -f "$TMP_D"
+  ok "Patched daemon.py ($DAEMON_STATE)"
+fi
+if [ "$HOME_ON" = "1" ]; then
+  mkdir -p "$(dirname "$HOME_FLAG")"
+  echo juno > "$HOME_FLAG"
+  ok "Juno set as the power-on activity"
 fi
 
 mkdir -p "$JUNO_DIR"
 cp "$SRC_JUNO/juno.py" "$SRC_JUNO/__init__.py" "$JUNO_DIR/"
 mkdir -p "$JUNO_DIR/common"
-cp "$SRC_JUNO/common/faces.py" "$SRC_JUNO/common/__init__.py" "$JUNO_DIR/common/"
+cp "$SRC_JUNO/common/faces.py" "$SRC_JUNO/common/listener.py" "$SRC_JUNO/common/sip.py" "$SRC_JUNO/common/__init__.py" "$JUNO_DIR/common/"
 ok "Copied Juno routine to $JUNO_DIR"
 
-if "$PY" -m py_compile "$DAEMON" "$JUNO_DIR/juno.py" "$JUNO_DIR/common/faces.py"; then
+if "$PY" -m py_compile "$DAEMON" "$JUNO_DIR/juno.py" "$JUNO_DIR"/common/*.py; then
   ok "Python syntax check passed"
 else
   cp "$BK/daemon.py" "$DAEMON"
@@ -110,12 +143,12 @@ else
 fi
 
 say ""
-if [ "$ALREADY" = "1" ]; then
-  say "Updated Juno. The daemon was already patched, so NO reboot is needed."
+if [ "$DAEMON_STATE" = "current" ]; then
+  say "Updated Juno. The daemon was already up to date, so NO reboot is needed."
   say "On the website: Juno Operator -> Stop Juno (if running) -> Start Juno."
 else
-  say "Installed. To load the new daemon, restart once:"
+  say "Installed. The daemon changed, so restart once:"
   say "    sudo reboot"
-  say "Then reconnect the website over Bluetooth, open Juno Operator, and press Start Juno."
+  say "After about a minute Juno says \"Hi! I'm Juno.\" Then reconnect the website over Bluetooth."
 fi
 say "To undo later: bash $HERE/install.sh --undo"

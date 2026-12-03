@@ -57,6 +57,7 @@ export const JunoOperatorView: React.FC<Props> = ({
 }) => {
   const connected = connectionStatus === 'connected';
   const [customLine, setCustomLine] = useState('');
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [dose, setDose] = useState<'morning' | 'bedtime'>('morning');
 
   const send = (obj: any) => {
@@ -119,6 +120,11 @@ export const JunoOperatorView: React.FC<Props> = ({
           <Text style={js.note}>
             Prompts used: {juno.prompts} of 2{juno.lastHeard ? `  ·  Last heard: "${juno.lastHeard}"` : ''}
           </Text>
+          {juno.mic && (
+            <Text style={[js.note, { color: juno.mic.mode === 'keywords' ? C.good : C.warn }]}>
+              Mic: {juno.mic.mode === 'keywords' ? 'always-on keyword listening' : 'fallback listening'}
+            </Text>
+          )}
         </View>
         {NEXT_STEP[juno.state] && (
           <Text style={[js.body, { marginBottom: 12, fontWeight: '600' }]}>Next: {NEXT_STEP[juno.state]}</Text>
@@ -148,7 +154,7 @@ export const JunoOperatorView: React.FC<Props> = ({
           Use if Juno doesn't hear the word. It is logged as operator-confirmed.
         </Text>
         <View style={js.row}>
-          {['done', 'now', 'later', 'yes', 'no'].map((w) => (
+          {['done', 'yes', 'now', 'later'].map((w) => (
             <Btn key={w} label={`"${w}"`} onPress={() => junoCmd('input', { word: w })} disabled={!connected || !live} />
           ))}
           <Btn label="Send caregiver alert" kind="danger" onPress={() => junoCmd('alert')} disabled={!connected || !live} />
@@ -209,6 +215,30 @@ export const JunoOperatorView: React.FC<Props> = ({
       {/* Settings */}
       <View style={js.sectionLast}>
         <Text style={js.h2}>Settings</Text>
+        <Text style={[js.note, { marginBottom: 8 }]}>Child's name (Juno says it in the greeting)</Text>
+        <View style={[js.row, { marginBottom: 14 }]}>
+          <TextInput
+            style={js.input}
+            value={nameDraft ?? juno.childName}
+            onChangeText={setNameDraft}
+            placeholder="e.g. Maya"
+            placeholderTextColor={C.quiet}
+            accessibilityLabel="Child's name"
+          />
+          <Btn
+            label="Save name"
+            onPress={() => {
+              junoCmd('set', { child_name: (nameDraft ?? juno.childName).trim() });
+              setNameDraft(null);
+            }}
+            disabled={!connected || !juno.ready || nameDraft === null}
+          />
+        </View>
+        <Text style={[js.note, { marginBottom: 8 }]}>When the robot turns on</Text>
+        <View style={[js.row, { marginBottom: 14 }]}>
+          <Btn label="Start Juno" selected={juno.home} onPress={() => junoCmd('set', { home: true })} disabled={!connected || !live} a11y="Power on: start Juno" />
+          <Btn label="Start Gigi (professor's)" selected={!juno.home} onPress={() => junoCmd('set', { home: false })} disabled={!connected || !live} a11y="Power on: start Gigi" />
+        </View>
         <Text style={[js.note, { marginBottom: 8 }]}>Face</Text>
         <View style={[js.row, { marginBottom: 14 }]}>
           {(['pup', 'cat', 'bear'] as JunoFace[]).map((f) => (
