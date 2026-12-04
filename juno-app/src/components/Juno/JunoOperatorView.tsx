@@ -10,6 +10,7 @@ const localNow = () => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 };
 import { JunoStore } from './useJunoStore';
+import type { LaptopMic } from './LiveMicView';
 import { C, js } from './junoStyles';
 
 interface Props {
@@ -18,6 +19,8 @@ interface Props {
   isRobotCalibrated: boolean | null;
   sendJsonCommand: (obj: any) => Promise<void> | void;
   onGoToConnect: () => void;
+  laptopMic?: LaptopMic;
+  onGoToLiveMic?: () => void;
 }
 
 const Btn: React.FC<{
@@ -54,6 +57,8 @@ export const JunoOperatorView: React.FC<Props> = ({
   isRobotCalibrated,
   sendJsonCommand,
   onGoToConnect,
+  laptopMic,
+  onGoToLiveMic,
 }) => {
   const connected = connectionStatus === 'connected';
   const [customLine, setCustomLine] = useState('');
@@ -159,8 +164,21 @@ export const JunoOperatorView: React.FC<Props> = ({
             )}
           </View>
         )}
-        <View>
-        </View>
+        {laptopMic && laptopMic.supported && (
+          <View style={[js.row, { marginBottom: 12 }]}>
+            {laptopMic.status === 'off' || laptopMic.status === 'error' ? (
+              <Btn label="🎙 Use laptop mic too" onPress={() => void laptopMic.start()} a11y="Turn on the laptop or AirPods microphone" />
+            ) : (
+              <Btn label="Laptop mic: on (turn off)" selected onPress={laptopMic.stop} a11y="Turn off the laptop microphone" />
+            )}
+            <Text style={js.note}>
+              {laptopMic.status === 'listening'
+                ? `Listening on ${laptopMic.device || 'the default mic'}${laptopMic.interim ? `: "${laptopMic.interim}"` : ''}`
+                : laptopMic.error || 'A second ear for Juno (laptop or AirPods).'}
+            </Text>
+            {onGoToLiveMic && <Btn label="Open Live Mic" onPress={onGoToLiveMic} />}
+          </View>
+        )}
         {NEXT_STEP[juno.state] && (
           <Text style={[js.body, { marginBottom: 12, fontWeight: '600' }]}>Next: {NEXT_STEP[juno.state]}</Text>
         )}

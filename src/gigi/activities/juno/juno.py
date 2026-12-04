@@ -34,6 +34,7 @@ Communication with the Juno Console (through the daemon):
 from __future__ import annotations
 
 import base64
+import collections
 import datetime as dt
 import json
 import os
@@ -60,6 +61,8 @@ TIMINGS = {
     "real": {"choose": 30, "later": 300, "confirm": 600, "silent": 600},
 }
 LISTEN_CHUNK = 5.0  # fallback listening window; the always-on listener uses 1 s
+MUTE_TAIL_S = 0.8        # same as common/listener.py: ignore echo this long after Juno speaks
+LIVE_KEEPALIVE_S = 45.0  # same as common/listener.py: Live Mic tab keepalive
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "mode": "voice",  # "voice" (camera off) | "photo" (camera: sip check + one photo)
@@ -432,6 +435,7 @@ class JunoBrain:
         self.dose = "morning"
         self._pending_word: Optional[str] = None
         self._pending_from_operator = False
+        self._remote_heard: "collections.deque[str]" = collections.deque(maxlen=5)
         self._start_requested: Optional[str] = None
         self._force_alert = False
         self.stopped = False
@@ -484,6 +488,28 @@ class JunoBrain:
             if word in ("done", "now", "later", "no", "yes") or word in FACES:
                 self._pending_word = "later" if word == "no" else word
                 self._pending_from_operator = True
+        elif action == "heard_remote":
+            # Words heard by the laptop's mic (or AirPods) through the website.
+            # Treated exactly like the robot's own mic: same word matching, same
+            # echo guard, logged as voice. Ignored if they came in while Juno talked.
+            text = " ".join(str(cmd.get("text", "")).lower().split())[:80]
+            source = str(cmd.get("source") or "laptop")[:20]
+            if text:
+                if self._r("was_speaking", cmd.get("_rx")):
+                    self.emit({"type": "hear", "src": source, "kind": "ignored", "text": text})
+                else:
+                    self._remote_heard.append(text)
+                    self.emit({"type": "hear", "src": source, "kind": "remote", "text": text})
+        elif action in ("transcript", "mic_set", "mic_record", "mic_hw"):
+            if action == "mic_set":
+                for key, conf in (("gain", "mic_gain"), ("min_conf", "mic_min_conf"), ("highpass", "mic_highpass")):
+                    if cmd.get(key) is not None:
+                        self.store.config[conf] = cmd[key]
+                self.store.save()
+            reply = self._r("mic_command", action, cmd)
+            if isinstance(reply, dict):
+                self.emit(reply)
+            self.emit_mic()
         elif action == "start_dose":
             self._start_requested = str(cmd.get("dose") or "morning")
         elif action == "alert":
@@ -689,6 +715,7 @@ class JunoBrain:
         next_mic = start
         self._pending_word = None
         self._pending_from_operator = False
+        self._remote_heard.clear()  # words from before this question don't count
         self._r("listening", True)
         try:
             while self.clock() < deadline:
@@ -709,7 +736,10 @@ class JunoBrain:
                 chunk = min(getattr(self.robot, "listen_chunk", None) or self.listen_chunk, left)
                 if chunk <= 0:
                     break
-                heard = self.robot.listen(chunk) if listen else (self.robot.idle(chunk) or "")
+                if listen and self._remote_heard:
+                    heard = self._remote_heard.popleft()  # laptop / AirPods mic
+                else:
+                    heard = self.robot.listen(chunk) if listen else (self.robot.idle(chunk) or "")
                 word = classify(heard)
                 if heard:
                     self.emit({"type": "heard", "word": word or "", "text": heard[:80]})
@@ -858,6 +888,10 @@ class JunoBrain:
 
     def run_forever(self, max_doses: Optional[int] = None, greet: bool = False) -> None:
         self.set_state("greet")  # running from the first moment: the console must never offer "Start Juno"
+        saved = {k: self.store.config.get(c) for k, c in
+                 (("gain", "mic_gain"), ("min_conf", "mic_min_conf"), ("highpass", "mic_highpass"))}
+        if any(v is not None for v in saved.values()):
+            self._r("mic_command", "mic_set", saved)
         if greet:
             self.robot.say(LINES["boot"].format(name=self.name_part()), "juno_hello")
             if self.store.config.get("ask_face_on_boot", True):
@@ -892,8 +926,13 @@ class JunoBrain:
 # Plumbing: events out, commands in
 # --------------------------------------------------------------------------
 
+_print_lock = threading.Lock()
+
+
 def print_event(event: dict) -> None:
-    print(EVENT_PREFIX + json.dumps(event), flush=True)
+    line = EVENT_PREFIX + json.dumps(event)
+    with _print_lock:  # the mic thread prints too; never interleave two lines
+        print(line, flush=True)
 
 
 def start_control_listener(commands: "queue.Queue[dict]", port: int = CONTROL_PORT) -> threading.Thread:
@@ -905,6 +944,7 @@ def start_control_listener(commands: "queue.Queue[dict]", port: int = CONTROL_PO
             try:
                 msg = json.loads(data.decode("utf-8"))
                 if isinstance(msg, dict):
+                    msg["_rx"] = time.monotonic()  # arrival time (to ignore laptop-mic echo of Juno's voice)
                     commands.put(msg)
             except Exception:
                 pass
@@ -921,7 +961,7 @@ def start_control_listener(commands: "queue.Queue[dict]", port: int = CONTROL_PO
 class GigiAdapter:
     """Connects JunoBrain to Gigi. Everything runs on the main thread (OpenCV needs it)."""
 
-    def __init__(self, face: str):
+    def __init__(self, face: str, emit: Optional[Callable[[dict], None]] = None):
         from gigi.core.robot import Character  # heavy import, robot only
         from gigi.core.config import ASSETS_DIR
         from gigi.activities.juno.common import faces
@@ -946,7 +986,11 @@ class GigiAdapter:
         from gigi.core.config import RESOURCES_DIR
         from gigi.activities.juno.common.listener import KeywordListener
         mic = getattr(getattr(self.gigi, "hearing", None), "mic_index", None)
-        self.listener = KeywordListener(str(RESOURCES_DIR), mic_index=mic, verbose=True)  # words go to the robot log
+        self.emit = emit or (lambda event: None)
+        self.live_until = 0.0  # website's Live Mic tab is open until then
+        self._speech = (0.0, 0.0)  # (start, end) of Juno's last line, end grows while talking
+        self.listener = KeywordListener(str(RESOURCES_DIR), mic_index=mic, verbose=True,  # words go to the robot log
+                                        on_event=self.emit)
         self._last_restart = 0.0
         if self.listener.start():
             self.listen_mode, self.listen_chunk = "keywords", 1.0
@@ -960,14 +1004,44 @@ class GigiAdapter:
 
     def say(self, text: str, gesture: Optional[str] = None) -> None:
         print(f"[Juno] say: {text} ({gesture or 'no gesture'})", flush=True)
+        if time.monotonic() < self.live_until:
+            self.emit({"type": "hear", "src": "juno", "kind": "said", "text": text})
+        self._speech = (time.monotonic(), float("inf"))
         if self.listener:
             self.listener.mute(True)  # never hear itself
         try:
             self.gigi.run_character(viseme_data={"text": text, "file": None}, movement_data=gesture)
         finally:
+            self._speech = (self._speech[0], time.monotonic() + MUTE_TAIL_S)
             if self.listener:
                 self.listener.mute(False)
                 self.listener.clear()
+
+    def was_speaking(self, at: Optional[float]) -> bool:
+        """True if a laptop-mic phrase arrived while Juno was talking (its own echo)."""
+        start, end = self._speech
+        return start <= (at if at is not None else time.monotonic()) <= end
+
+    def mic_command(self, action: str, cmd: dict) -> Optional[dict]:
+        """Live Mic tab: transcript on/off, gain, confidence, recordings, ALSA volume."""
+        L = self.listener
+        if action == "transcript":
+            on = bool(cmd.get("on", True))
+            self.live_until = time.monotonic() + LIVE_KEEPALIVE_S if on else 0.0
+            if L:
+                L.set_live(on)
+            return None
+        if not L or not L.running:
+            return {"type": "error", "message": "The robot's always-on mic isn't running, so this mic tool can't be used. "
+                                                "See the Live Mic tab for the reason."}
+        if action == "mic_set":
+            L.set_options(gain=cmd.get("gain"), min_conf=cmd.get("min_conf"), highpass=cmd.get("highpass"))
+        elif action == "mic_record":
+            L.request_clip(float(cmd.get("seconds") or 3))
+        elif action == "mic_hw":
+            pct = cmd.get("percent")
+            return {"type": "mic_hw", **L.alsa_capture(int(pct) if pct is not None else None)}
+        return None
 
     def gesture(self, name_or_frames) -> None:
         """Play a gesture by name, or a list of keyframes from the editor."""
@@ -1012,7 +1086,11 @@ class GigiAdapter:
         ok = self._keywords_ok()
         return {"mode": "keywords" if ok else "fallback", "detail": self.listen_detail,
                 "level": round(float(L.level), 3) if L else None,
-                "last": (L.last_text if L else ""), "missing": (L.missing_words if L else [])}
+                "last": (L.last_text if L else ""), "missing": (L.missing_words if L else []),
+                "device": (L.device_name if L else ""), "rate": (L.rate if L else 0),
+                "gain": (L.gain if L else None), "min_conf": (L.min_conf if L else None),
+                "highpass": (L.highpass if L else None), "overflows": (L.overflows if L else 0),
+                "error": (L.error or "") if L else self.listen_detail}
 
     def listen(self, seconds: float) -> str:
         if self._keywords_ok():
@@ -1234,7 +1312,7 @@ def main() -> None:
     load_gesture_overrides(store.folder)
     commands: "queue.Queue[dict]" = queue.Queue()
     start_control_listener(commands)
-    robot = GigiAdapter(store.config.get("face", "pup"))
+    robot = GigiAdapter(store.config.get("face", "pup"), emit=print_event)
     brain = JunoBrain(robot, store, print_event, commands)
     from gigi.core.config import PROJECT_ROOT
     brain.home_flag_path = Path(PROJECT_ROOT) / ".juno_home"  # same file the daemon checks

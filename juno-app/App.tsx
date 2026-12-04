@@ -65,6 +65,7 @@ import { JunoOperatorView } from './src/components/Juno/JunoOperatorView';
 import { JunoParentView } from './src/components/Juno/JunoParentView';
 import { GestureTestView } from './src/components/Juno/GestureTestView';
 import { GestureStudioView } from './src/components/Juno/GestureStudioView';
+import { LiveMicView, useJunoLaptopMic } from './src/components/Juno/LiveMicView';
 import { useJunoStore } from './src/components/Juno/useJunoStore';
 
 // Conditional import for Bluetooth Classic (Mobile native only)
@@ -340,7 +341,7 @@ function AppContent({
   handleLogout,
 }: AppContentProps) {
   // Tab Navigation State
-  const [activeTab, setActiveTab] = useState<'console' | 'activities' | 'calibration' | 'planner' | 'interaction' | 'manager' | 'juno' | 'parent' | 'gesturetest' | 'studio'>('console');
+  const [activeTab, setActiveTab] = useState<'console' | 'activities' | 'calibration' | 'planner' | 'interaction' | 'manager' | 'juno' | 'livemic' | 'parent' | 'gesturetest' | 'studio'>('console');
   const juno = useJunoStore();
   const isMobileBrowser =
     Platform.OS === 'web' &&
@@ -1702,6 +1703,9 @@ function AppContent({
     }
   };
 
+  // Juno (Group 7): laptop / AirPods mic as a second ear; keeps running across tabs.
+  const laptopMic = useJunoLaptopMic(juno, connectionStatus, sendJsonCommand);
+
   const handleScanWifi = () => {
     setIsScanningWifi(true);
     sendRawCommand('WIFI_SCAN');
@@ -3016,6 +3020,19 @@ Conform strictly to JSON state machine specification:
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
+          style={[styles.tabButton, activeTab === 'livemic' && styles.tabButtonActive]}
+          onPress={() => setActiveTab('livemic')}
+          activeOpacity={0.8}
+          accessibilityRole="tab"
+          focusable={true}
+          accessibilityLabel="Live microphone tab"
+          accessibilityState={{ selected: activeTab === 'livemic' }}
+        >
+          <Text style={[styles.tabButtonText, activeTab === 'livemic' && styles.tabButtonTextActive]}>
+            🎙️ Live Mic
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
           style={[styles.tabButton, activeTab === 'parent' && styles.tabButtonActive]}
           onPress={() => setActiveTab('parent')}
           activeOpacity={0.8}
@@ -3064,7 +3081,11 @@ Conform strictly to JSON state machine specification:
           isRobotCalibrated={isRobotCalibrated}
           sendJsonCommand={sendJsonCommand}
           onGoToConnect={() => setActiveTab('console')}
+          laptopMic={laptopMic}
+          onGoToLiveMic={() => setActiveTab('livemic')}
         />
+      ) : activeTab === 'livemic' ? (
+        <LiveMicView juno={juno} connectionStatus={connectionStatus} sendJsonCommand={sendJsonCommand} laptop={laptopMic} />
       ) : activeTab === 'parent' ? (
         <JunoParentView juno={juno} connectionStatus={connectionStatus} sendJsonCommand={sendJsonCommand} />
       ) : activeTab === 'studio' ? (

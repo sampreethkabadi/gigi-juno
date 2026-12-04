@@ -21,7 +21,7 @@ import os
 import queue
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 # Everything Juno can ask about. Vosk only considers these (plus "[unk]").
 GRAMMAR = [
@@ -41,6 +41,21 @@ INSTANT = {"now", "ready", "later", "wait", "pup", "puppy", "dog", "doggy", "cat
 # Vosk's per-word confidence check.
 MIN_CONF = 0.7  # every word in the phrase must reach this, or the whole phrase is ignored
 
+
+INSTANT_STABLE_BLOCKS = 2  # the short answer must stay the same for 0.2 s...
+INSTANT_QUIET_BLOCKS = 2   # ...and the speaker must have gone quiet for 0.2 s
+
+
+def instant_ok(raw_words: list) -> bool:
+    """React instantly only to a short answer, not to a list word buried in a
+    sentence. In testing, an adult saying "the weather is really nice today"
+    was decoded as "wait" and became an instant "later". So the answer must be
+    short, stay unchanged, and be followed by a moment of quiet (the sentence
+    didn't go on). Longer phrases still count after the phrase ends and passes the
+    confidence check.
+    """
+    return len(raw_words) <= 2 and "[unk]" not in raw_words
+
 def lowpass_taps(step: int, n: int = 63):
     """Windowed-sinc low-pass for downsampling by ``step`` (cutoff just under the new Nyquist)."""
     import numpy as np
@@ -54,6 +69,46 @@ MODEL_DIR_NAMES = ("vosk-model-small-en-us-0.15", "vosk-model-small-en-us", "vos
 TARGET_RATE = 16000
 MUTE_TAIL_S = 0.8  # keep ignoring audio this long after Juno stops speaking (room echo)
 
+# Live Mic tab on the website. Live events are only sent while the website asks
+# for them (it repeats the request as a keepalive), so the Bluetooth link isn't
+# busy with mic traffic during a normal demo.
+LIVE_KEEPALIVE_S = 45.0
+LEVEL_REPORT_S = 0.25
+CLIP_MAX_S = 4.0
+CLIP_CHUNK_CHARS = 20000          # base64 characters per event (about the size of a photo)
+GAIN_RANGE = (0.5, 30.0)
+CONF_RANGE = (0.4, 0.95)
+HIGHPASS_HZ = 100.0               # removes motor hum, fan rumble and DC offset below speech
+
+
+def clamp(x: float, lo_hi: tuple) -> float:
+    return max(lo_hi[0], min(lo_hi[1], x))
+
+
+def clean_words(text: str) -> str:
+    return " ".join((text or "").replace("[unk]", " ").split())
+
+
+def wav_bytes(pcm: bytes, rate: int = TARGET_RATE) -> bytes:
+    """16-bit mono PCM -> a WAV file the browser can play."""
+    import io
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+def highpass_coeffs(rate: int, cutoff: float = HIGHPASS_HZ):
+    """One-pole high-pass filter (b, a) for scipy.signal.lfilter."""
+    import math
+    rc = 1.0 / (2 * math.pi * cutoff)
+    a = rc / (rc + 1.0 / rate)
+    return [a, -a], [1.0, -a]
+
 
 def find_model(resources_dir: str) -> Optional[str]:
     for name in MODEL_DIR_NAMES:
@@ -64,10 +119,20 @@ def find_model(resources_dir: str) -> Optional[str]:
 
 
 class KeywordListener:
-    def __init__(self, resources_dir: str, mic_index: Optional[int] = None, verbose: bool = False):
+    def __init__(self, resources_dir: str, mic_index: Optional[int] = None, verbose: bool = False,
+                 on_event: Optional[Callable[[dict], None]] = None):
         self.resources_dir = resources_dir
         self.mic_index = mic_index
         self.verbose = verbose
+        self.on_event = on_event  # live events for the website (called from the audio thread)
+        self.live_until = 0.0
+        self.gain = 1.0
+        self.min_conf = MIN_CONF
+        self.highpass = True
+        self.device_name = ""
+        self.rate = 0
+        self.overflows = 0
+        self._clip_request = 0    # samples (16 kHz) still to record for the website
         self.phrases: "queue.Queue[str]" = queue.Queue()
         self.partial = ""
         self.running = False
@@ -150,8 +215,93 @@ class KeywordListener:
         except queue.Empty:
             return ""
 
+    # ---- live mic (website) ----------------------------------------------
+    def set_live(self, on: bool) -> None:
+        self.live_until = time.monotonic() + LIVE_KEEPALIVE_S if on else 0.0
+
+    def live(self) -> bool:
+        return self.on_event is not None and time.monotonic() < self.live_until
+
+    def set_options(self, gain: Optional[float] = None, min_conf: Optional[float] = None,
+                    highpass: Optional[bool] = None) -> None:
+        if gain is not None:
+            self.gain = clamp(float(gain), GAIN_RANGE)
+        if min_conf is not None:
+            self.min_conf = clamp(float(min_conf), CONF_RANGE)
+        if highpass is not None:
+            self.highpass = bool(highpass)
+
+    def request_clip(self, seconds: float) -> bool:
+        """Record the next few seconds exactly as the recognizer gets them."""
+        if not self.running:
+            return False
+        self._clip_request = int(clamp(float(seconds), (0.5, CLIP_MAX_S)) * TARGET_RATE)
+        return True
+
+    def _send(self, event: dict) -> None:
+        if self.on_event:
+            try:
+                self.on_event(event)
+            except Exception:
+                pass
+
+    def _send_clip(self, pcm: bytes) -> None:
+        """Send a recording in photo-sized pieces (in a thread, so audio never stalls)."""
+        import base64
+
+        def go() -> None:
+            data = base64.b64encode(wav_bytes(pcm)).decode("ascii")
+            cid = str(int(time.time() * 1000))
+            parts = [data[i:i + CLIP_CHUNK_CHARS] for i in range(0, len(data), CLIP_CHUNK_CHARS)]
+            for i, part in enumerate(parts):
+                self._send({"type": "mic_clip", "id": cid, "part": i, "parts": len(parts), "data": part})
+                time.sleep(0.05)
+
+        threading.Thread(target=go, daemon=True, name="juno-clip").start()
+
+    def alsa_capture(self, percent: Optional[int] = None) -> dict:
+        """Read (and optionally set) the USB mic's hardware capture volume.
+
+        Many USB mics boot at a low capture level; raising it in ALSA helps far
+        more than software gain, because it happens before the audio is digitised.
+        """
+        import re
+        import shutil
+        import subprocess
+
+        if not shutil.which("amixer"):
+            return {"ok": False, "message": "amixer is not installed on the robot."}
+        m = re.search(r"hw:(\d+)", self.device_name or "")
+        card = m.group(1) if m else None
+        base = ["amixer"] + (["-c", card] if card else [])
+
+        def run(args: list) -> str:
+            return subprocess.run(base + args, capture_output=True, text=True, timeout=4).stdout
+
+        try:
+            names = re.findall(r"Simple mixer control '([^']+)',(\d+)", run(["scontrols"]))
+            controls = []
+            for name, idx in names:
+                ctl = f"{name},{idx}"
+                out = run(["sget", ctl])
+                if "cvolume" not in out:  # not a capture volume (e.g. an on/off switch)
+                    continue
+                if percent is not None:
+                    pct = int(clamp(int(percent), (0, 100)))
+                    run(["sset", ctl, f"{pct}%", "cap"])
+                    out = run(["sget", ctl])
+                cap_lines = [ln for ln in out.splitlines() if "Capture" in ln and "%" in ln]
+                pcts = re.findall(r"\[(\d+)%\]", "\n".join(cap_lines) or out)
+                controls.append({"name": name, "percent": int(pcts[0]) if pcts else None})
+            if not controls:
+                return {"ok": False, "card": card, "message": "No capture volume found for this mic."}
+            return {"ok": True, "card": card, "controls": controls}
+        except Exception as e:
+            return {"ok": False, "card": card, "message": f"amixer failed: {e}"}
+
+    # ---- recognition helpers ------------------------------------------------
     @staticmethod
-    def _confident_text(result: dict) -> str:
+    def _confident_text(result: dict, min_conf: float = MIN_CONF) -> str:
         """The phrase, or "" if Vosk was unsure about any word in it.
 
         All or nothing: dropping just the unsure words can invent an answer
@@ -159,16 +309,26 @@ class KeywordListener:
         """
         words = result.get("result")
         if words is None:  # older Vosk without word details
-            return " ".join(result.get("text", "").replace("[unk]", " ").split())
-        if any(w.get("conf", 1.0) < MIN_CONF for w in words):
+            return clean_words(result.get("text", ""))
+        if any(w.get("conf", 1.0) < min_conf for w in words):
             return ""
         return " ".join(w["word"] for w in words if w.get("word") != "[unk]")
 
-    def _emit(self, text: str, how: str) -> None:
+    @staticmethod
+    def _word_confs(result: dict) -> list:
+        """[{"w": word, "c": confidence}, ...] for the website."""
+        words = result.get("result")
+        if words is None:
+            return [{"w": w, "c": None} for w in result.get("text", "").split()]
+        return [{"w": w.get("word", ""), "c": round(float(w.get("conf", 1.0)), 2)} for w in words]
+
+    def _emit(self, text: str, how: str, words: Optional[list] = None) -> None:
         self.last_text = text
         if self.verbose:
             print(f"[Juno] heard ({how}): {text}", flush=True)
         self.phrases.put(text)
+        if self.live():
+            self._send({"type": "hear", "src": "robot", "kind": how, "text": text, "words": words or []})
 
     # ---- audio thread ------------------------------------------------------
     def _run(self, model_path: str, ready: threading.Event) -> None:
@@ -190,9 +350,11 @@ class KeywordListener:
             rec = KaldiRecognizer(model, TARGET_RATE, json.dumps(grammar + ["[unk]"]))
             rec.SetWords(True)  # per-word confidence in final results
             dev = sd.query_devices(self.mic_index, "input") if self.mic_index is not None else sd.query_devices(kind="input")
+            self.device_name = str(dev.get("name", ""))
             native = int(dev.get("default_samplerate") or 48000)
             step = max(1, round(native / TARGET_RATE))
             rate = TARGET_RATE * step  # e.g. 48000 -> keep every 3rd sample after averaging
+            self.rate = rate
             stream = sd.InputStream(device=self.mic_index, channels=1, samplerate=rate, dtype="float32",
                                     blocksize=int(rate * 0.1))
             stream.start()
@@ -201,40 +363,126 @@ class KeywordListener:
             ready.set()
             return
 
+        try:
+            from scipy.signal import lfilter
+            hp_b, hp_a = highpass_coeffs(rate)
+        except Exception:
+            lfilter = None
+        hp_state = np.zeros(1)
         taps = lowpass_taps(step) if step > 1 else None
         tail = np.zeros(len(taps) - 1, np.float32) if taps is not None else None
         self.running = True
         ready.set()
         was_muted = False
         suppress = False  # after an instant hit, ignore the rest of that phrase (until Vosk's end-of-phrase)
+        open_rec = None   # free (no word list) recognizer, only while the website's Live Mic tab is open
+        open_failed = False
+        sent_partial = sent_open = ""
+        last_raw: list = []
+        stable = quiet = 0
+        speech_rms = 0.0
+        last_level = 0.0
+        clip: list = []
+        clip_left = 0
         try:
             while not self._stop.is_set():
-                data, _ = stream.read(int(rate * 0.1))
-                muted = self.is_muted()
-                if muted:
-                    if not was_muted:
-                        rec.Reset()  # drop anything half-heard before Juno started talking
-                    was_muted = True
-                    continue
-                was_muted = False
-                mono = data[:, 0]
+                data, overflowed = stream.read(int(rate * 0.1))
+                if overflowed:
+                    self.overflows += 1  # audio was dropped: the robot's CPU fell behind
+                mono = data[:, 0].astype(np.float32)
+                raw_peak = float(np.max(np.abs(mono))) if len(mono) else 0.0
+                if self.highpass and lfilter is not None:
+                    mono, hp_state = lfilter(hp_b, hp_a, mono, zi=hp_state)
+                    mono = mono.astype(np.float32)
+                if self.gain != 1.0:
+                    mono = mono * self.gain
                 peak = float(np.max(np.abs(mono))) if len(mono) else 0.0
-                self.level = max(peak, self.level * 0.9)
+                clipped = peak >= 0.99
+                self.level = max(min(peak, 1.0), self.level * 0.9)
                 if step > 1:
                     # proper anti-alias filter, carrying the filter state across blocks
-                    x = np.concatenate([tail, mono.astype(np.float32)])
+                    x = np.concatenate([tail, mono])
                     tail = x[-(len(taps) - 1):]
                     mono = np.convolve(x, taps, mode="valid")[::step]
                 pcm = (np.clip(mono, -1, 1) * 32767).astype(np.int16).tobytes()
+                # Has the speaker stopped? (loudness well below the recent speech level)
+                rms = float(np.sqrt(np.mean(np.square(mono)))) if len(mono) else 0.0
+                speech_rms = max(rms, speech_rms * 0.97)
+                quiet = quiet + 1 if rms < 0.2 * speech_rms else 0
+
+                if self._clip_request:  # website asked for a recording
+                    clip_left, self._clip_request, clip = self._clip_request, 0, []
+                if clip_left > 0:
+                    clip.append(pcm)
+                    clip_left -= len(pcm) // 2
+                    if clip_left <= 0:
+                        self._send_clip(b"".join(clip))
+                        clip = []
+
+                muted = self.is_muted()
+                live = self.live()
+                now = time.monotonic()
+                if live and now - last_level >= LEVEL_REPORT_S:
+                    last_level = now
+                    self._send({"type": "mic_level", "level": round(min(peak, 1.0), 3),
+                                "raw": round(raw_peak, 3), "gain": self.gain, "clip": clipped,
+                                "muted": muted, "overflows": self.overflows})
+                if muted:
+                    if not was_muted:
+                        rec.Reset()  # drop anything half-heard before Juno started talking
+                        if open_rec:
+                            open_rec.Reset()
+                    was_muted = True
+                    continue
+                was_muted = False
+
+                # Everything the mic hears, not just Juno's words (only while someone is watching).
+                if live and open_rec is None and not open_failed:
+                    try:
+                        open_rec = KaldiRecognizer(model, TARGET_RATE)
+                    except Exception:
+                        open_failed = True
+                elif not live:
+                    open_rec, sent_open = None, ""
+                if open_rec:
+                    if open_rec.AcceptWaveform(pcm):
+                        text = clean_words(json.loads(open_rec.Result()).get("text", ""))
+                        if text:
+                            self._send({"type": "hear", "src": "robot", "kind": "open", "text": text})
+                        sent_open = ""
+                    else:
+                        p = clean_words(json.loads(open_rec.PartialResult()).get("partial", ""))
+                        if p and p != sent_open:
+                            sent_open = p
+                            self._send({"type": "hear", "src": "robot", "kind": "open_partial", "text": p})
+
                 if rec.AcceptWaveform(pcm):
-                    text = self._confident_text(json.loads(rec.Result()))
+                    result = json.loads(rec.Result())
+                    text = self._confident_text(result, self.min_conf)
                     if text and not suppress:
-                        self._emit(text, "final")
+                        self._emit(text, "final", self._word_confs(result))
+                    elif not text and live and not suppress:
+                        words = self._word_confs(result)
+                        real = [w for w in words if w["w"] and w["w"] != "[unk]"]
+                        if real:  # a Juno word, but Vosk wasn't sure enough to act on it
+                            self._send({"type": "hear", "src": "robot", "kind": "rejected",
+                                        "text": " ".join(w["w"] for w in real), "words": words,
+                                        "min_conf": self.min_conf})
+                        elif words:  # speech, but none of Juno's words
+                            self._send({"type": "hear", "src": "robot", "kind": "unk", "text": ""})
                     suppress = False
+                    sent_partial = ""
+                    last_raw, stable = [], 0
                 elif not suppress:
-                    self.partial = " ".join(json.loads(rec.PartialResult()).get("partial", "").replace("[unk]", " ").split())
-                    words = self.partial.split()
-                    if words and words[-1] in INSTANT:
+                    raw = json.loads(rec.PartialResult()).get("partial", "").split()
+                    self.partial = clean_words(" ".join(raw))
+                    if live and self.partial and self.partial != sent_partial:
+                        sent_partial = self.partial
+                        self._send({"type": "hear", "src": "robot", "kind": "partial", "text": self.partial})
+                    stable = stable + 1 if raw == last_raw else 0
+                    last_raw = raw
+                    if (raw and raw[-1] in INSTANT and instant_ok(raw) and stable >= INSTANT_STABLE_BLOCKS
+                            and quiet >= INSTANT_QUIET_BLOCKS):
                         self._emit(self.partial, "instant")
                         # Never Reset() here: restarting mid-sentence makes Vosk force the
                         # rest of the sentence onto list words (it turned "another one"
