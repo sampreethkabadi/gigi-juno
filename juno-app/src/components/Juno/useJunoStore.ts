@@ -102,6 +102,7 @@ export interface JunoStore {
   addHear: (e: Omit<HearEntry, 'id' | 'at'> & { at?: number }) => void;
   clearTranscript: () => void;
   childName: string;
+  volume: number;
   home: boolean;
   confirmLocal: (id: string) => void;
   handleEvent: (msg: any) => void;
@@ -164,6 +165,7 @@ export function useJunoStore(): JunoStore {
     setTranscript((prev) => [...prev, entry].slice(-TRANSCRIPT_MAX));
   }, []);
   const [childName, setChildName] = useState('');
+  const [volume, setVolume] = useState(200);
   const [home, setHome] = useState(false);
 
   useEffect(() => {
@@ -331,6 +333,7 @@ export function useJunoStore(): JunoStore {
         if (msg.face === 'pup' || msg.face === 'cat' || msg.face === 'bear') setFace(msg.face);
         if (typeof msg.demo_timing === 'boolean') setDemoTiming(msg.demo_timing);
         if (typeof msg.child_name === 'string') setChildName(msg.child_name);
+        if (typeof msg.volume === 'number') setVolume(msg.volume);
         if (typeof msg.home === 'boolean') setHome(msg.home);
         break;
       default:
@@ -414,6 +417,7 @@ export function useJunoStore(): JunoStore {
       setPartial({ robot: '', open: '' });
     },
     childName,
+    volume,
     home,
     confirmLocal: (id: string) =>
       setLog((prev) => prev.map((e) => (e.id === id ? { ...e, parent_confirmed: true } : e))),

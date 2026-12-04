@@ -72,6 +72,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "auto_schedule": False,  # demo: start doses from the console only
     "ask_face_on_boot": True,  # at power-on, the child picks pup / cat / bear
     "child_name": "",
+    "volume": 200,  # percent; speech is boosted in software (HDMI speaker has no mixer)
 }
 
 FACES = ("pup", "cat", "bear")  # drawn by common/faces.py as juno_pup / juno_cat / juno_bear
@@ -538,6 +539,9 @@ class JunoBrain:
             if isinstance(cmd.get("home"), bool):
                 self.set_home(cmd["home"])
                 changed = True
+            if isinstance(cmd.get("volume"), (int, float)) and not isinstance(cmd.get("volume"), bool):
+                self.store.config["volume"] = int(min(300, max(50, round(cmd["volume"]))))
+                changed = True
             if changed:
                 self.store.save()
                 self.emit_config()
@@ -701,6 +705,7 @@ class JunoBrain:
         f = self.home_flag()
         self.emit({"type": "config", "mode": c.get("mode"), "face": c.get("face"),
                    "demo_timing": bool(c.get("demo_timing")), "child_name": c.get("child_name", ""),
+                   "volume": c.get("volume", DEFAULT_CONFIG["volume"]),
                    "home": bool(f and f.exists())})
 
     def wait_for(self, wanted: set[str], seconds: float, listen: bool = True, sip: bool = False,
@@ -1001,6 +1006,15 @@ class GigiAdapter:
             if "not available" in (self.listener.error or "") or "no Vosk" in (self.listener.error or ""):
                 self.listener = None  # can never work on this robot
         print(f"[Juno] Microphone: {self.listen_detail}", flush=True)
+
+    def use_volume(self, get_pct) -> None:
+        """Boost Gigi's speech in software; reads the setting before every sentence."""
+        try:
+            from gigi.activities.juno.common.volume import install
+            ok = install(getattr(self.gigi, "speech", None), get_pct)
+            print(f"[Juno] Volume boost {'on' if ok else 'not available'} ({get_pct()}%)", flush=True)
+        except Exception as e:
+            print(f"[Juno] Volume boost not available ({e})", flush=True)
 
     def say(self, text: str, gesture: Optional[str] = None) -> None:
         print(f"[Juno] say: {text} ({gesture or 'no gesture'})", flush=True)
@@ -1313,6 +1327,7 @@ def main() -> None:
     commands: "queue.Queue[dict]" = queue.Queue()
     start_control_listener(commands)
     robot = GigiAdapter(store.config.get("face", "pup"), emit=print_event)
+    robot.use_volume(lambda: store.config.get("volume", DEFAULT_CONFIG["volume"]))
     brain = JunoBrain(robot, store, print_event, commands)
     from gigi.core.config import PROJECT_ROOT
     brain.home_flag_path = Path(PROJECT_ROOT) / ".juno_home"  # same file the daemon checks
