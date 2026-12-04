@@ -63,6 +63,8 @@ export interface MicInfo {
   highpass: boolean | null;
   overflows: number;
   error: string;
+  allWords: boolean;
+  notice: string;
 }
 
 const TRANSCRIPT_MAX = 300;
@@ -236,6 +238,8 @@ export function useJunoStore(): JunoStore {
           highpass: typeof msg.highpass === 'boolean' ? msg.highpass : null,
           overflows: typeof msg.overflows === 'number' ? msg.overflows : 0,
           error: String(msg.error || ''),
+          allWords: !!msg.all_words,
+          notice: String(msg.notice || ''),
         });
         break;
       case 'hear': {
@@ -292,6 +296,9 @@ export function useJunoStore(): JunoStore {
         }
         break;
       }
+      case 'mic_notice':
+        setMic((m) => (m ? { ...m, allWords: false, notice: String(msg.message || '') } : m));
+        break;
       case 'mic_hw':
         setMicHw({
           ok: !!msg.ok,

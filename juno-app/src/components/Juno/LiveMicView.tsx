@@ -386,12 +386,20 @@ export const LiveMicView: React.FC<Props> = ({ juno, connectionStatus, sendJsonC
     if (connected) void send.current({ command: 'juno', action, ...extra });
   };
   const [showAll, setShowAll] = useState(true);
+  // "All words" runs a second recognizer on the robot (more CPU), so it starts off.
+  const [allWords, setAllWords] = useState(false);
+  const allWordsRef = useRef(allWords);
+  allWordsRef.current = allWords;
+  const robotTurnedOff = !!juno.mic?.notice && juno.mic?.allWords === false;
+  useEffect(() => {
+    if (robotTurnedOff) setAllWords(false); // the robot switched it off to protect the mic
+  }, [robotTurnedOff]);
   const [now, setNow] = useState(Date.now());
 
   // Ask the robot for live mic events while this tab is open.
   useEffect(() => {
     if (!connected || !juno.running) return undefined;
-    const on = () => void send.current({ command: 'juno', action: 'transcript', on: true });
+    const on = () => void send.current({ command: 'juno', action: 'transcript', on: true, all_words: allWordsRef.current });
     on();
     const t = setInterval(on, KEEPALIVE_MS);
     return () => {
@@ -439,7 +447,7 @@ export const LiveMicView: React.FC<Props> = ({ juno, connectionStatus, sendJsonC
       }
       if (stale) {
         out.push({
-          text: 'No live mic data from the robot. If this lasts more than a few seconds, the robot has an older Juno without the Live Mic feature: reinstall Juno on the robot.',
+          text: 'No live mic data from the robot for a few seconds. Either the Bluetooth link is busy (the updates catch up on their own), the mic listener stopped (Juno restarts it within 20 s), or the robot has an older Juno without Live Mic.',
           level: 'warn',
         });
       } else if (lv && lv.clip) {
@@ -451,7 +459,10 @@ export const LiveMicView: React.FC<Props> = ({ juno, connectionStatus, sendJsonC
         });
       }
       if (lv && lv.overflows > 0) {
-        out.push({ text: `The robot dropped audio ${lv.overflows} time(s) because its CPU was busy. Words spoken then are lost.`, level: 'warn' });
+        out.push({
+          text: `The robot dropped audio ${lv.overflows} time(s) since Juno started (words spoken then are lost). If this number keeps climbing, turn "All words" off.`,
+          level: 'warn',
+        });
       }
       if (recentRejected >= 2) {
         out.push({
@@ -461,6 +472,7 @@ export const LiveMicView: React.FC<Props> = ({ juno, connectionStatus, sendJsonC
       }
       if (out.length === 0) out.push({ text: 'Mic looks healthy. Say "now", "later" or "done" and watch for a green ✓.', level: 'good' });
     }
+    if (mic?.notice) out.push({ text: mic.notice, level: 'warn' });
     return out;
   }, [connected, juno.running, mic, keywordsOk, stale, lv, recentMax, recentRejected]);
 
@@ -557,7 +569,7 @@ export const LiveMicView: React.FC<Props> = ({ juno, connectionStatus, sendJsonC
           {juno.clipProgress !== null && <Text style={js.note}>receiving… {Math.round(juno.clipProgress * 100)}%</Text>}
         </View>
         <Text style={[js.note, { marginLeft: 140, marginTop: 4 }]}>
-          Records exactly what the recognizer gets (after gain and the hum filter), so you can hear if it's muffled, noisy or too quiet.
+          Records what the recognizer gets (after gain and the hum filter) so you can hear if it's muffled, noisy or too quiet. Takes about 3 s to arrive.
         </Text>
       </View>
 
@@ -607,7 +619,17 @@ export const LiveMicView: React.FC<Props> = ({ juno, connectionStatus, sendJsonC
         <View style={[js.row, { justifyContent: 'space-between', marginBottom: 8 }]}>
           <Text style={[js.h2, { marginBottom: 0 }]}>Conversation</Text>
           <View style={js.row}>
-            <Btn label={showAll ? 'Only Juno words' : 'Show everything'} onPress={() => setShowAll((v) => !v)} />
+            <Btn
+              label={allWords ? 'All words: on' : 'All words: off'}
+              selected={allWords}
+              disabled={!live}
+              onPress={() => {
+                const next = !allWords;
+                setAllWords(next);
+                junoCmd('transcript', { on: true, all_words: next });
+              }}
+            />
+            <Btn label={showAll ? 'Hide grey lines' : 'Show grey lines'} onPress={() => setShowAll((v) => !v)} />
             <Btn label="Clear" onPress={juno.clearTranscript} />
           </View>
         </View>
@@ -616,15 +638,14 @@ export const LiveMicView: React.FC<Props> = ({ juno, connectionStatus, sendJsonC
           <Text style={js.body}>
             Robot (Juno words): {juno.partial.robot ? `"${juno.partial.robot}"` : '—'}
           </Text>
-          {showAll && (
-            <Text style={[js.body, { color: C.quiet, fontStyle: 'italic' }]}>
-              Robot (all words): {juno.partial.open ? `"${juno.partial.open}"` : '—'}
-            </Text>
-          )}
           {laptop.status === 'listening' && (
             <Text style={js.body}>Laptop: {laptop.interim ? `"${laptop.interim}"` : '—'}</Text>
           )}
         </View>
+        <Text style={[js.note, { marginBottom: 8 }]}>
+          "All words" also writes down everything else the robot mic hears (rough). It runs a second recognizer on the
+          robot, so leave it off during the demo; it switches itself off if the robot starts dropping audio.
+        </Text>
         {rows.length === 0 ? (
           <Text style={js.note}>Nothing heard yet. Newest lines appear at the top.</Text>
         ) : (
