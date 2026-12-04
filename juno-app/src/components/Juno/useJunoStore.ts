@@ -74,6 +74,7 @@ export interface JunoStore {
   supply: Supply | null;
   mic: { mode: string; detail: string; level: number | null; last: string; missing: string[] } | null;
   childName: string;
+  volume: number;
   home: boolean;
   confirmLocal: (id: string) => void;
   handleEvent: (msg: any) => void;
@@ -124,6 +125,7 @@ export function useJunoStore(): JunoStore {
   const [supply, setSupply] = useState<Supply | null>(null);
   const [mic, setMic] = useState<{ mode: string; detail: string; level: number | null; last: string; missing: string[] } | null>(null);
   const [childName, setChildName] = useState('');
+  const [volume, setVolume] = useState(200);
   const [home, setHome] = useState(false);
 
   useEffect(() => {
@@ -222,6 +224,7 @@ export function useJunoStore(): JunoStore {
         if (msg.face === 'pup' || msg.face === 'cat' || msg.face === 'bear') setFace(msg.face);
         if (typeof msg.demo_timing === 'boolean') setDemoTiming(msg.demo_timing);
         if (typeof msg.child_name === 'string') setChildName(msg.child_name);
+        if (typeof msg.volume === 'number') setVolume(msg.volume);
         if (typeof msg.home === 'boolean') setHome(msg.home);
         break;
       default:
@@ -294,6 +297,7 @@ export function useJunoStore(): JunoStore {
     supply,
     mic,
     childName,
+    volume,
     home,
     confirmLocal: (id: string) =>
       setLog((prev) => prev.map((e) => (e.id === id ? { ...e, parent_confirmed: true } : e))),

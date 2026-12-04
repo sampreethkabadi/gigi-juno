@@ -900,3 +900,50 @@ class TestControlChannel(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+volmod = _load("juno_volume", "src/gigi/activities/juno/common/volume.py")
+
+
+class TestVolume(unittest.TestCase):
+    def test_soft_limit_never_clips_and_keeps_quiet_parts(self):
+        import numpy as np
+        x = np.linspace(-1, 1, 2001, dtype=np.float32)
+        y = volmod.boost(x, 300)
+        self.assertLessEqual(float(np.max(np.abs(y))), 1.0)
+        quiet = np.float32(0.1)
+        self.assertAlmostEqual(float(volmod.boost(np.array([quiet]), 200)[0]), 0.2, places=5)
+        self.assertTrue(np.all(np.diff(y) >= 0))  # still smooth and in order
+
+    def test_clamp(self):
+        self.assertEqual(volmod.clamp_pct(999), 300)
+        self.assertEqual(volmod.clamp_pct(10), 50)
+        self.assertEqual(volmod.clamp_pct("x"), 200)
+
+    def test_install_boosts_in_memory_and_follows_setting(self):
+        import numpy as np
+        played = []
+
+        class Speech:
+            def __init__(self):
+                self.audio_objects = {"a.wav": {"data": np.array([0.1, 0.4], dtype=np.float32)}}
+
+            def play_audio(self, file, *a, **k):
+                played.append(self.audio_objects[file]["data"].copy())
+
+        sp, pct = Speech(), [200]
+        self.assertTrue(volmod.install(sp, lambda: pct[0]))
+        self.assertFalse(volmod.install(sp, lambda: pct[0]))  # only once
+        sp.play_audio("a.wav")
+        pct[0] = 100
+        sp.play_audio("a.wav")
+        np.testing.assert_allclose(played[0], [0.2, 0.8], atol=1e-6)
+        np.testing.assert_allclose(played[1], [0.1, 0.4], atol=1e-6)  # original kept
+
+    def test_console_sets_volume(self):
+        brain, _, store, events, _ = make()
+        brain.handle_command({"action": "set", "volume": 1000})
+        self.assertEqual(store.config["volume"], 300)
+        self.assertEqual([e for e in events if e["type"] == "config"][-1]["volume"], 300)
+        brain.handle_command({"action": "set", "volume": True})  # not a number
+        self.assertEqual(store.config["volume"], 300)

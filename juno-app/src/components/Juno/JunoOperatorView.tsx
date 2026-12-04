@@ -269,6 +269,26 @@ export const JunoOperatorView: React.FC<Props> = ({
             disabled={!connected || !juno.ready || nameDraft === null}
           />
         </View>
+        <Text style={[js.note, { marginBottom: 8 }]}>
+          Speech volume (boosted in software; 100% = Gigi's normal level)
+        </Text>
+        <View style={[js.row, { marginBottom: 14 }]}>
+          {[100, 150, 200, 250, 300].map((v) => (
+            <Btn
+              key={v}
+              label={`${v}%`}
+              selected={juno.volume === v}
+              onPress={() => junoCmd('set', { volume: v })}
+              disabled={!connected || !juno.ready}
+              a11y={`Speech volume ${v} percent`}
+            />
+          ))}
+          <Btn
+            label="Test volume"
+            onPress={() => junoCmd('say', { text: 'Hi! Can you hear me clearly? This is how loud I am.' })}
+            disabled={!connected || !juno.ready}
+          />
+        </View>
         <Text style={[js.note, { marginBottom: 8 }]}>When the robot turns on</Text>
         <View style={[js.row, { marginBottom: 14 }]}>
           <Btn label="Start Juno" selected={juno.home} onPress={() => junoCmd('set', { home: true })} disabled={!connected || !live} a11y="Power on: start Juno" />
