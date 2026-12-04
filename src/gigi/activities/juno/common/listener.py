@@ -73,9 +73,16 @@ MUTE_TAIL_S = 0.8  # keep ignoring audio this long after Juno stops speaking (ro
 # for them (it repeats the request as a keepalive), so the Bluetooth link isn't
 # busy with mic traffic during a normal demo.
 LIVE_KEEPALIVE_S = 45.0
-LEVEL_REPORT_S = 0.25
+LEVEL_REPORT_S = 0.5              # level bar updates per second: 2 (Bluetooth is slow)
+PARTIAL_REPORT_S = 0.3            # "hearing right now" updates at most this often
 CLIP_MAX_S = 4.0
-CLIP_CHUNK_CHARS = 20000          # base64 characters per event (about the size of a photo)
+CLIP_RATE = 8000                  # recordings are sent at 8 kHz: half the data, speech still clear
+CLIP_CHUNK_CHARS = 12000          # base64 characters per event (smaller than a photo)
+CLIP_PART_GAP_S = 0.4             # pause between pieces so routine messages get through
+# "All words" runs a second, heavier recognizer (about 4x the CPU of the keyword one).
+# It turns itself off if the robot starts dropping audio.
+ALL_WORDS_MAX_DROPS = 3           # dropped-audio events within ALL_WORDS_WINDOW_S
+ALL_WORDS_WINDOW_S = 10.0
 GAIN_RANGE = (0.5, 30.0)
 CONF_RANGE = (0.4, 0.95)
 HIGHPASS_HZ = 100.0               # removes motor hum, fan rumble and DC offset below speech
@@ -89,7 +96,7 @@ def clean_words(text: str) -> str:
     return " ".join((text or "").replace("[unk]", " ").split())
 
 
-def wav_bytes(pcm: bytes, rate: int = TARGET_RATE) -> bytes:
+def wav_bytes(pcm: bytes, rate: int = CLIP_RATE) -> bytes:
     """16-bit mono PCM -> a WAV file the browser can play."""
     import io
     import wave
@@ -133,6 +140,8 @@ class KeywordListener:
         self.rate = 0
         self.overflows = 0
         self._clip_request = 0    # samples (16 kHz) still to record for the website
+        self.all_words = False    # second recognizer for the free transcript (website toggle)
+        self.notice = ""          # one-line message for the website (e.g. why all words turned off)
         self.phrases: "queue.Queue[str]" = queue.Queue()
         self.partial = ""
         self.running = False
@@ -246,16 +255,20 @@ class KeywordListener:
                 pass
 
     def _send_clip(self, pcm: bytes) -> None:
-        """Send a recording in photo-sized pieces (in a thread, so audio never stalls)."""
+        """Send a recording in small pieces (in a thread, so audio never stalls)."""
         import base64
 
         def go() -> None:
-            data = base64.b64encode(wav_bytes(pcm)).decode("ascii")
+            import numpy as np
+            x = np.frombuffer(pcm, np.int16).astype(np.float32)
+            x = np.convolve(x, lowpass_taps(2), mode="same")[::2]  # 16 kHz -> 8 kHz
+            small = np.clip(x, -32768, 32767).astype(np.int16).tobytes()
+            data = base64.b64encode(wav_bytes(small, CLIP_RATE)).decode("ascii")
             cid = str(int(time.time() * 1000))
             parts = [data[i:i + CLIP_CHUNK_CHARS] for i in range(0, len(data), CLIP_CHUNK_CHARS)]
             for i, part in enumerate(parts):
                 self._send({"type": "mic_clip", "id": cid, "part": i, "parts": len(parts), "data": part})
-                time.sleep(0.05)
+                time.sleep(CLIP_PART_GAP_S)
 
         threading.Thread(target=go, daemon=True, name="juno-clip").start()
 
@@ -377,7 +390,9 @@ class KeywordListener:
         suppress = False  # after an instant hit, ignore the rest of that phrase (until Vosk's end-of-phrase)
         open_rec = None   # free (no word list) recognizer, only while the website's Live Mic tab is open
         open_failed = False
-        sent_partial = sent_open = ""
+        sent_partial = ""
+        last_partial_at = 0.0
+        drops: list = []  # times audio was dropped while "all words" was on
         last_raw: list = []
         stable = quiet = 0
         speech_rms = 0.0
@@ -388,7 +403,15 @@ class KeywordListener:
             while not self._stop.is_set():
                 data, overflowed = stream.read(int(rate * 0.1))
                 if overflowed:
-                    self.overflows += 1  # audio was dropped: the robot's CPU fell behind
+                    self.overflows += 1  # audio was dropped: the robot fell behind
+                    if open_rec:
+                        now_t = time.monotonic()
+                        drops = [t for t in drops if now_t - t < ALL_WORDS_WINDOW_S] + [now_t]
+                        if len(drops) >= ALL_WORDS_MAX_DROPS:
+                            self.all_words, open_rec, drops = False, None, []
+                            self.notice = ("Turned off \"all words\": the robot was dropping audio. "
+                                           "Juno's own words are still recognized.")
+                            self._send({"type": "mic_notice", "message": self.notice})
                 mono = data[:, 0].astype(np.float32)
                 raw_peak = float(np.max(np.abs(mono))) if len(mono) else 0.0
                 if self.highpass and lfilter is not None:
@@ -436,25 +459,21 @@ class KeywordListener:
                     continue
                 was_muted = False
 
-                # Everything the mic hears, not just Juno's words (only while someone is watching).
-                if live and open_rec is None and not open_failed:
+                # Everything the mic hears, not just Juno's words: only when asked for on
+                # the website (costs about 4x the CPU of the keyword recognizer).
+                want_all = live and self.all_words
+                if want_all and open_rec is None and not open_failed:
                     try:
                         open_rec = KaldiRecognizer(model, TARGET_RATE)
+                        self.notice = ""
                     except Exception:
                         open_failed = True
-                elif not live:
-                    open_rec, sent_open = None, ""
-                if open_rec:
-                    if open_rec.AcceptWaveform(pcm):
-                        text = clean_words(json.loads(open_rec.Result()).get("text", ""))
-                        if text:
-                            self._send({"type": "hear", "src": "robot", "kind": "open", "text": text})
-                        sent_open = ""
-                    else:
-                        p = clean_words(json.loads(open_rec.PartialResult()).get("partial", ""))
-                        if p and p != sent_open:
-                            sent_open = p
-                            self._send({"type": "hear", "src": "robot", "kind": "open_partial", "text": p})
+                elif not want_all:
+                    open_rec = None
+                if open_rec and open_rec.AcceptWaveform(pcm):
+                    text = clean_words(json.loads(open_rec.Result()).get("text", ""))
+                    if text:
+                        self._send({"type": "hear", "src": "robot", "kind": "open", "text": text})
 
                 if rec.AcceptWaveform(pcm):
                     result = json.loads(rec.Result())
@@ -476,8 +495,9 @@ class KeywordListener:
                 elif not suppress:
                     raw = json.loads(rec.PartialResult()).get("partial", "").split()
                     self.partial = clean_words(" ".join(raw))
-                    if live and self.partial and self.partial != sent_partial:
-                        sent_partial = self.partial
+                    if (live and self.partial and self.partial != sent_partial
+                            and now - last_partial_at >= PARTIAL_REPORT_S):
+                        sent_partial, last_partial_at = self.partial, now
                         self._send({"type": "hear", "src": "robot", "kind": "partial", "text": self.partial})
                     stable = stable + 1 if raw == last_raw else 0
                     last_raw = raw

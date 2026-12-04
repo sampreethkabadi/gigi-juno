@@ -933,11 +933,87 @@ class JunoBrain:
 
 _print_lock = threading.Lock()
 
+# Live Mic updates that are fine to lose when the Bluetooth link is busy.
+LIVE_EVENT_TYPES = {"mic_level", "hear"}
+LIVE_KINDS_KEPT = {"final", "instant", "said", "ignored", "remote"}  # "hear" kinds that must not be lost
+
+
+def _write_line(event: dict) -> None:
+    line = EVENT_PREFIX + json.dumps(event, separators=(",", ":"))
+    with _print_lock:  # never interleave two lines
+        print(line, flush=True)
+
+
+class EventWriter:
+    """Sends events to the daemon from one background thread.
+
+    Why: the daemon forwards each line over Bluetooth before reading the next.
+    If Bluetooth is slower than Juno's output, the pipe fills and print()
+    blocks. In the mic thread that meant missed audio ("dropped audio 118
+    times"), and in the main thread Juno itself would freeze. Now nobody but
+    this thread waits, and live mic updates are dropped (oldest first) when
+    the link falls behind. Routine events (state, log, alert...) are never dropped.
+    """
+
+    LIVE_MAX = 12  # about 3 s of live updates; older ones are thrown away
+
+    def __init__(self, write: Callable[[dict], None] = _write_line):
+        self.write = write
+        self.important: "collections.deque[dict]" = collections.deque()
+        self.live: "collections.deque[dict]" = collections.deque(maxlen=self.LIVE_MAX)
+        self.dropped = 0
+        self._wake = threading.Event()
+        self._lock = threading.Lock()
+        threading.Thread(target=self._run, daemon=True, name="juno-events").start()
+
+    @staticmethod
+    def droppable(event: dict) -> bool:
+        if event.get("type") not in LIVE_EVENT_TYPES:
+            return False
+        return not (event.get("type") == "hear" and event.get("kind") in LIVE_KINDS_KEPT)
+
+    def __call__(self, event: dict) -> None:
+        with self._lock:
+            if self.droppable(event):
+                if len(self.live) == self.live.maxlen:
+                    self.dropped += 1
+                self.live.append(event)
+            else:
+                self.important.append(event)
+        self._wake.set()
+
+    def _next(self) -> Optional[dict]:
+        with self._lock:
+            if self.important:
+                return self.important.popleft()
+            if self.live:
+                return self.live.popleft()
+            self._wake.clear()
+            return None
+
+    def _run(self) -> None:
+        while True:
+            event = self._next()
+            if event is None:
+                self._wake.wait(0.5)
+                continue
+            try:
+                self.write(event)
+            except Exception:
+                pass
+
+    def flush(self, timeout: float = 2.0) -> None:
+        """Wait (briefly) until everything queued has been written."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            with self._lock:
+                if not self.important and not self.live:
+                    return
+            time.sleep(0.02)
+
 
 def print_event(event: dict) -> None:
-    line = EVENT_PREFIX + json.dumps(event)
-    with _print_lock:  # the mic thread prints too; never interleave two lines
-        print(line, flush=True)
+    _write_line(event)
 
 
 def start_control_listener(commands: "queue.Queue[dict]", port: int = CONTROL_PORT) -> threading.Thread:
@@ -1048,6 +1124,9 @@ class GigiAdapter:
             self.live_until = time.monotonic() + LIVE_KEEPALIVE_S if on else 0.0
             if L:
                 L.set_live(on)
+                if cmd.get("all_words") is not None:
+                    L.all_words = bool(cmd["all_words"])
+                self._keywords_ok()  # restarts the listener if it stopped
             return None
         if not L or not L.running:
             return {"type": "error", "message": "The robot's always-on mic isn't running, so this mic tool can't be used. "
@@ -1109,6 +1188,7 @@ class GigiAdapter:
                 "device": (L.device_name if L else ""), "rate": (L.rate if L else 0),
                 "gain": (L.gain if L else None), "min_conf": (L.min_conf if L else None),
                 "highpass": (L.highpass if L else None), "overflows": (L.overflows if L else 0),
+                "all_words": (L.all_words if L else False), "notice": (L.notice if L else ""),
                 "error": (L.error or "") if L else self.listen_detail}
 
     def listen(self, seconds: float) -> str:
@@ -1364,9 +1444,10 @@ def main() -> None:
     load_gesture_overrides(store.folder)
     commands: "queue.Queue[dict]" = queue.Queue()
     start_control_listener(commands)
-    robot = GigiAdapter(store.config.get("face", "pup"), emit=print_event)
+    events = EventWriter()
+    robot = GigiAdapter(store.config.get("face", "pup"), emit=events)
     robot.use_volume(lambda: store.config.get("volume", DEFAULT_CONFIG["volume"]))
-    brain = JunoBrain(robot, store, print_event, commands)
+    brain = JunoBrain(robot, store, events, commands)
     from gigi.core.config import PROJECT_ROOT
     brain.home_flag_path = Path(PROJECT_ROOT) / ".juno_home"  # same file the daemon checks
     greet = "--no-greeting" not in sys.argv[1:]
@@ -1375,7 +1456,8 @@ def main() -> None:
     except (Stopped, KeyboardInterrupt):
         print("[Juno] Stopping.", flush=True)
     finally:
-        print_event({"type": "state", "state": "stopped"})
+        events({"type": "state", "state": "stopped"})
+        events.flush()
         robot.close()
 
 
