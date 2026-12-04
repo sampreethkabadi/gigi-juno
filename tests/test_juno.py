@@ -901,6 +901,62 @@ class TestControlChannel(unittest.TestCase):
         self.assertEqual(msg, {"action": "input", "word": "done"})
 
 
+class TestVoiceBoost(unittest.TestCase):
+    def test_boost_is_louder_but_never_clips(self):
+        import numpy as np
+        t = np.arange(48000) / 48000
+        quiet = (np.sin(2 * np.pi * 220 * t) * 0.25 * 32767).astype(np.int16)
+        loud = (np.sin(2 * np.pi * 220 * t) * 0.9 * 32767).astype(np.int16)
+        q2 = juno.boost_samples(quiet, 2.0)
+        self.assertAlmostEqual(int(np.abs(q2).max()) / int(np.abs(quiet).max()), 2.0, delta=0.05)  # quiet: full gain
+        l4 = juno.boost_samples(loud, 4.0)
+        self.assertLess(int(np.abs(l4).max()), 32767)       # limiter: no hard clipping
+        self.assertEqual(l4.dtype, np.int16)
+        self.assertTrue(np.array_equal(juno.boost_samples(quiet, 1.0), quiet))
+
+    def test_boost_wraps_pygame_sounds(self):
+        try:
+            import os
+            os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+            import numpy as np
+            import pygame
+            pygame.mixer.init(frequency=48000, size=-16, channels=2)
+        except Exception as e:
+            self.skipTest(f"pygame audio not available: {e}")
+        import types
+        fake = types.ModuleType("gigi.expression.speech")
+        fake.mixer, fake.pygame = pygame.mixer, pygame
+        saved = {k: sys.modules.get(k) for k in ("gigi", "gigi.expression", "gigi.expression.speech")}
+        sys.modules.update({"gigi": types.ModuleType("gigi"), "gigi.expression": types.ModuleType("gigi.expression"),
+                            "gigi.expression.speech": fake})
+        orig = pygame.mixer.Sound
+        try:
+            gain = [2.0]
+            self.assertTrue(juno.install_voice_boost(lambda: gain[0]))
+            samples = (np.ones((4800, 2)) * 0.2 * 32767).astype(np.int16)
+            src = orig(buffer=samples.tobytes())
+            out = pygame.sndarray.array(pygame.mixer.Sound(src))
+            self.assertAlmostEqual(int(np.abs(out).max()) / int(samples.max()), 2.0, delta=0.05)
+            gain[0] = 1.0  # read at play time: "Normal" plays untouched
+            self.assertEqual(int(np.abs(pygame.sndarray.array(pygame.mixer.Sound(src))).max()), int(samples.max()))
+            self.assertTrue(juno.install_voice_boost(lambda: 1.0))  # installing twice doesn't stack
+            self.assertIs(pygame.mixer.Sound._juno_orig, orig)
+        finally:
+            pygame.mixer.Sound = orig
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+
+    def test_setting_saved_and_test_line_spoken(self):
+        brain, robot, store, events, _ = make([])
+        brain.handle_command({"action": "set", "voice_boost": 2.2})
+        self.assertEqual(store.config["voice_boost"], 2.0)  # snapped to an offered step
+        self.assertIn("This is how loud I am now.", robot.said)
+        self.assertEqual([e for e in events if e["type"] == "config"][-1]["voice_boost"], 2.0)
+
+
 class TestLiveMic(unittest.TestCase):
     """Live Mic tab: laptop/AirPods words, mic tools, and the listener's helpers."""
 

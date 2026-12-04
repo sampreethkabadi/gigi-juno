@@ -124,3 +124,12 @@ describe('LiveMicView', () => {
     act(() => tree!.unmount());
   });
 });
+
+describe('voice volume', () => {
+  test('robot config sets the voice boost shown on the Operator tab', () => {
+    const s = renderStore();
+    expect(s.get().voiceBoost).toBe(1);
+    ev(s, { type: 'config', voice_boost: 2 });
+    expect(s.get().voiceBoost).toBe(2);
+  });
+});

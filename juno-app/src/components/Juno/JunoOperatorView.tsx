@@ -342,6 +342,23 @@ export const JunoOperatorView: React.FC<Props> = ({
             }}
           />
         </View>
+        <Text style={[js.note, { marginTop: 14, marginBottom: 8 }]}>Voice volume</Text>
+        <View style={js.row}>
+          {[1, 1.5, 2, 3, 4].map((b) => (
+            <Btn
+              key={b}
+              label={b === 1 ? 'Normal' : `${b}×`}
+              selected={Math.abs(juno.voiceBoost - b) < 0.01}
+              disabled={!connected || !juno.running}
+              onPress={() => junoCmd('set', { voice_boost: b })}
+              a11y={`Voice volume ${b === 1 ? 'normal' : `${b} times`}`}
+            />
+          ))}
+        </View>
+        <Text style={[js.note, { marginTop: 6 }]}>
+          Makes Juno's voice louder before it reaches the screen's speakers. Juno says a test line after each change.
+          Higher settings also squeeze the loudest parts so they don't crackle; if it sounds harsh, go one step down.
+        </Text>
       </View>
     </ScrollView>
   );

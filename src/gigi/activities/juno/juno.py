@@ -406,6 +406,59 @@ class JunoStore:
 # The routine
 # --------------------------------------------------------------------------
 
+VOICE_BOOSTS = (1.0, 1.5, 2.0, 3.0, 4.0)
+
+
+def boost_samples(arr: Any, gain: float) -> Any:
+    """Make int16 audio louder, with a soft limiter so peaks never crackle.
+
+    Quiet parts get the full gain; anything that would pass 70% of full scale
+    is gently squeezed (tanh) so it never passes 97%. Same shape and dtype out.
+    """
+    import numpy as np
+    x = arr.astype(np.float32) / 32768.0 * float(gain)
+    t, ceiling = 0.7, 0.97
+    a = np.abs(x)
+    over = a > t
+    x[over] = np.sign(x[over]) * (t + (ceiling - t) * np.tanh((a[over] - t) / (ceiling - t)))
+    return np.clip(np.round(x * 32767.0), -32768, 32767).astype(arr.dtype)
+
+
+def install_voice_boost(get_gain: Callable[[], float]) -> bool:
+    """Make every sound Gigi plays louder by ``get_gain()`` (read each time).
+
+    Why here: the screen's speakers get digital audio over HDMI/DisplayPort,
+    which has no volume control on the robot, and the screen's own buttons are
+    inside the shell. Gigi re-loads each line with pygame's ``mixer.Sound``
+    before playing it, so wrapping that one call boosts new and cached lines.
+    """
+    try:
+        import gigi.expression.speech as sp  # robot only
+    except Exception:
+        return False
+    mixer, pg = getattr(sp, "mixer", None), getattr(sp, "pygame", None)
+    if mixer is None or pg is None:
+        return False
+    orig = getattr(mixer.Sound, "_juno_orig", mixer.Sound)
+
+    def Sound(*args, **kwargs):
+        snd = orig(*args, **kwargs)
+        gain = float(get_gain() or 1.0)
+        if gain <= 1.01:
+            return snd
+        try:
+            # The original constructor, not sndarray.make_sound (that calls mixer.Sound,
+            # i.e. this wrapper, again).
+            return orig(array=boost_samples(pg.sndarray.array(snd), gain))
+        except Exception as e:
+            print(f"[Juno] Voice boost skipped: {e}", flush=True)
+            return snd
+
+    Sound._juno_orig = orig  # type: ignore[attr-defined]
+    mixer.Sound = Sound
+    return True
+
+
 class Stopped(Exception):
     """Raised to end the activity (operator Stop or SIGTERM)."""
 
@@ -538,6 +591,16 @@ class JunoBrain:
             if isinstance(cmd.get("home"), bool):
                 self.set_home(cmd["home"])
                 changed = True
+            if cmd.get("voice_boost") is not None:
+                try:
+                    boost = float(cmd["voice_boost"])
+                except (TypeError, ValueError):
+                    boost = 1.0
+                self.store.config["voice_boost"] = min(VOICE_BOOSTS, key=lambda b: abs(b - boost))
+                changed = True
+                if cmd.get("test", True):
+                    self.store.save()
+                    self.robot.say("This is how loud I am now.")
             if changed:
                 self.store.save()
                 self.emit_config()
@@ -701,6 +764,7 @@ class JunoBrain:
         f = self.home_flag()
         self.emit({"type": "config", "mode": c.get("mode"), "face": c.get("face"),
                    "demo_timing": bool(c.get("demo_timing")), "child_name": c.get("child_name", ""),
+                   "voice_boost": float(c.get("voice_boost", 1.0)),
                    "home": bool(f and f.exists())})
 
     def wait_for(self, wanted: set[str], seconds: float, listen: bool = True, sip: bool = False,
@@ -1053,6 +1117,9 @@ class GigiAdapter:
         self._last_photo_frame = None
         self.gigi = Character(character_name=f"juno_{face}", activity="juno")
         self.gigi.show_camera_feed = False
+        self.voice_gain: Callable[[], float] = lambda: 1.0  # main() points this at the saved setting
+        if not install_voice_boost(lambda: self.voice_gain()):
+            print("[Juno] Voice boost not available (no pygame audio).", flush=True)
         # Privacy (design plan 3.7): Juno only needs presence, never identity.
         self.gigi.disable_face_tracking = True
         self.sip_watcher = None
@@ -1394,6 +1461,7 @@ def main() -> None:
     start_control_listener(commands)
     events = EventWriter()
     robot = GigiAdapter(store.config.get("face", "pup"), emit=events)
+    robot.voice_gain = lambda: float(store.config.get("voice_boost", 1.0) or 1.0)
     brain = JunoBrain(robot, store, events, commands)
     from gigi.core.config import PROJECT_ROOT
     brain.home_flag_path = Path(PROJECT_ROOT) / ".juno_home"  # same file the daemon checks

@@ -105,6 +105,7 @@ export interface JunoStore {
   clearTranscript: () => void;
   childName: string;
   home: boolean;
+  voiceBoost: number;
   confirmLocal: (id: string) => void;
   handleEvent: (msg: any) => void;
   observeDaemon: (msg: any) => void;
@@ -167,6 +168,7 @@ export function useJunoStore(): JunoStore {
   }, []);
   const [childName, setChildName] = useState('');
   const [home, setHome] = useState(false);
+  const [voiceBoost, setVoiceBoost] = useState(1);
 
   useEffect(() => {
     savePersisted({ log, streak, mode, face, demoTiming });
@@ -339,6 +341,7 @@ export function useJunoStore(): JunoStore {
         if (typeof msg.demo_timing === 'boolean') setDemoTiming(msg.demo_timing);
         if (typeof msg.child_name === 'string') setChildName(msg.child_name);
         if (typeof msg.home === 'boolean') setHome(msg.home);
+        if (typeof msg.voice_boost === 'number') setVoiceBoost(msg.voice_boost);
         break;
       default:
         break;
@@ -422,6 +425,7 @@ export function useJunoStore(): JunoStore {
     },
     childName,
     home,
+    voiceBoost,
     confirmLocal: (id: string) =>
       setLog((prev) => prev.map((e) => (e.id === id ? { ...e, parent_confirmed: true } : e))),
     handleEvent,
