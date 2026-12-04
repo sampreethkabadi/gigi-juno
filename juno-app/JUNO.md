@@ -14,6 +14,16 @@ Live site: https://sampreethkabadi.github.io/gigi-juno/ (Chrome or Edge on a com
 
 The new code lives in `src/components/Juno/`. `junoProtocol.ts` documents every message the console sends and expects.
 
+## Live Mic tab
+
+Shows everything the robot's microphone hears, live, so you can tell whether a miss was the mic, the word, or the confidence check.
+
+- **Conversation:** green ✓ lines are words Juno acted on; orange `?` lines were Juno words it wasn't sure enough about (with the confidence scores); grey lines are everything else the mic picked up (a rough free transcript) and Juno's own lines.
+- **Robot mic tools:** live level meter, software gain (1× to 24×), "How sure" threshold, hum filter, the USB mic's hardware (ALSA) volume, and **Record 3 s**, which plays back exactly what the recognizer heard. Settings are saved on the robot.
+- **Laptop or AirPods mic:** a second ear. Chrome/Edge speech recognition on the laptop (needs internet); Juno words are sent to the robot as `heard_remote` and count like the robot's own mic, including the echo guard. It keeps running on every tab, and the Operator tab has an on/off switch. For AirPods, connect them to the laptop and choose them as the input device.
+
+Live events only flow while the tab is open, so the Bluetooth link stays quiet during the demo. Needs the updated `juno.py` and `common/listener.py` on the robot (see `juno-robot/README.md`, "Quick update").
+
 ## What needs what
 
 - **Works with the professor's code as is:** connecting, calibration, activities.

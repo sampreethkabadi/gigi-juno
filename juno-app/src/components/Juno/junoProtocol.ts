@@ -166,3 +166,78 @@ export const ACTIVE_STATES: JunoState[] = [
   'celebrate',
   'alerted',
 ];
+
+// ---------------------------------------------------------------------------
+// Live Mic tab
+//
+// Laptop -> robot
+//   {command: 'juno', action: 'transcript', on}            start/stop live mic events (repeat every 20 s)
+//   {command: 'juno', action: 'mic_set', gain?, min_conf?, highpass?}
+//   {command: 'juno', action: 'mic_record', seconds}       record what the recognizer hears
+//   {command: 'juno', action: 'mic_hw', percent?}          read/set the USB mic's ALSA capture volume
+//   {command: 'juno', action: 'heard_remote', text, source} words from the laptop / AirPods mic
+// Robot -> laptop
+//   {type: 'hear', src: 'robot'|'juno'|'laptop'|..., kind, text, words?, min_conf?}
+//   {type: 'mic_level', level, raw, gain, clip, muted, overflows}
+//   {type: 'mic_clip', id, part, parts, data}              base64 WAV in pieces
+//   {type: 'mic_hw', ok, card?, controls?, message?}
+// ---------------------------------------------------------------------------
+
+export type HearKind =
+  | 'final' // robot mic: a Juno word, accepted
+  | 'instant' // robot mic: short answer, accepted before the phrase ended
+  | 'rejected' // robot mic: a Juno word, but too unsure to act on
+  | 'unk' // robot mic: speech, but none of Juno's words
+  | 'open' // robot mic: everything it heard (free transcript, may be rough)
+  | 'said' // Juno spoke (the robot mic ignores itself meanwhile)
+  | 'remote' // laptop words received by Juno
+  | 'ignored' // laptop words that arrived while Juno was talking (its own echo)
+  | 'laptop' // laptop mic heard this (local)
+  | 'laptop_skip'; // laptop mic heard this, not a Juno word, not sent
+
+export interface HearEntry {
+  id: string;
+  at: number; // ms since epoch
+  src: string;
+  kind: HearKind;
+  text: string;
+  words?: { w: string; c: number | null }[];
+  minConf?: number;
+  sent?: boolean;
+}
+
+export interface MicLevel {
+  level: number;
+  raw: number;
+  gain: number;
+  clip: boolean;
+  muted: boolean;
+  overflows: number;
+  at: number;
+}
+
+export interface MicHw {
+  ok: boolean;
+  card?: string | null;
+  controls?: { name: string; percent: number | null }[];
+  message?: string;
+}
+
+/** Same word matching as classify() in juno.py, so the laptop only sends useful words. */
+export function junoWord(text: string): string | null {
+  const t = (text || '').toLowerCase();
+  const words = new Set(t.match(/[a-z']+/g) || []);
+  if (!words.size) return null;
+  const any = (list: string[]) => list.some((w) => words.has(w));
+  if (/\bnot(\s+\w+)?\s+(done|finished)\b/.test(t) || t.includes('not yet') || any(["didn't", 'didnt', "haven't", 'havent'])) {
+    return null;
+  }
+  if (any(['done', 'finished', 'finish', 'did', 'took']) || t.includes('all done')) return 'done';
+  if (t.includes('not now') || any(['later', 'wait', 'after', 'no'])) return 'later';
+  if (any(['yes', 'yeah', 'yep', 'yup', 'okay', 'ok', 'sure'])) return 'yes';
+  if (any(['now', 'ready'])) return 'now';
+  if (any(['pup', 'puppy', 'dog', 'doggy', 'doggie'])) return 'pup';
+  if (any(['cat', 'kitty', 'kitten'])) return 'cat';
+  if (any(['bear', 'teddy'])) return 'bear';
+  return null;
+}

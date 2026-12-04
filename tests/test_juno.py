@@ -895,7 +895,105 @@ class TestControlChannel(unittest.TestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.sendto(b"not json", ("127.0.0.1", port))
             s.sendto(json.dumps({"action": "input", "word": "done"}).encode(), ("127.0.0.1", port))
-        self.assertEqual(q.get(timeout=2), {"action": "input", "word": "done"})
+        msg = q.get(timeout=2)
+        self.assertIsInstance(msg.pop("_rx"), float)  # arrival time, for the laptop-mic echo guard
+        self.assertEqual(msg, {"action": "input", "word": "done"})
+
+
+class TestLiveMic(unittest.TestCase):
+    """Live Mic tab: laptop/AirPods words, mic tools, and the listener's helpers."""
+
+    def test_laptop_mic_word_confirms_dose_as_voice(self):
+        brain, robot, _, events, q = make([])
+        orig = robot.listen
+
+        def listen(seconds):
+            if robot.listens == 0:
+                q.put({"command": "juno", "action": "heard_remote", "text": "Now", "source": "laptop"})
+            elif robot.listens == 3:
+                q.put({"command": "juno", "action": "heard_remote", "text": "I'm done", "source": "airpods"})
+            return orig(seconds)
+
+        robot.listen = listen
+        entry = brain.run_dose("morning")
+        self.assertEqual(entry["result"], "confirmed")
+        self.assertEqual(entry["mode"], "voice")
+        remote = [e for e in events if e.get("type") == "hear" and e.get("kind") == "remote"]
+        self.assertEqual([e["src"] for e in remote], ["laptop", "airpods"])
+
+    def test_laptop_mic_ignores_juno_own_voice(self):
+        brain, robot, _, events, q = make([])
+        robot.was_speaking = lambda at: True
+        brain.handle_command({"action": "heard_remote", "text": "done", "_rx": 1.0})
+        self.assertEqual(len(brain._remote_heard), 0)
+        self.assertEqual(events[-1]["kind"], "ignored")
+
+    def test_stale_laptop_words_are_dropped(self):
+        brain, robot, _, events, q = make([])
+        brain.handle_command({"action": "heard_remote", "text": "done"})  # said before any question
+        brain.listen_chunk = 1.0
+        self.assertEqual(brain.run_dose("morning")["result"], "not_confirmed")
+
+    def test_mic_settings_saved_and_passed_to_robot(self):
+        brain, robot, _, events, q = make([])
+        calls = []
+        robot.mic_command = lambda action, cmd: calls.append((action, dict(cmd))) or (
+            {"type": "mic_hw", "ok": True} if action == "mic_hw" else None)
+        brain.handle_command({"action": "mic_set", "gain": 4, "min_conf": 0.6})
+        brain.handle_command({"action": "mic_hw", "percent": 90})
+        self.assertEqual(brain.store.config["mic_gain"], 4)
+        self.assertEqual(brain.store.config["mic_min_conf"], 0.6)
+        self.assertEqual([c[0] for c in calls], ["mic_set", "mic_hw"])
+        self.assertIn({"type": "mic_hw", "ok": True}, events)
+        self.assertTrue(any(e.get("type") == "mic" for e in events))
+
+    def test_listener_options_are_clamped(self):
+        l = listenmod.KeywordListener("/nonexistent")
+        l.set_options(gain=500, min_conf=0.1, highpass=False)
+        self.assertEqual(l.gain, listenmod.GAIN_RANGE[1])
+        self.assertEqual(l.min_conf, listenmod.CONF_RANGE[0])
+        self.assertFalse(l.highpass)
+        self.assertFalse(l.request_clip(3))  # not running: no recording
+
+    def test_lower_confidence_threshold_accepts_word(self):
+        f = listenmod.KeywordListener._confident_text
+        r = {"result": [{"word": "done", "conf": 0.62}]}
+        self.assertEqual(f(r), "")
+        self.assertEqual(f(r, 0.6), "done")
+
+    def test_live_events_only_while_watched(self):
+        got = []
+        l = listenmod.KeywordListener("/nonexistent", on_event=got.append)
+        l._emit("done", "final")
+        self.assertEqual(got, [])
+        l.set_live(True)
+        l._emit("done", "final", [{"w": "done", "c": 0.9}])
+        self.assertEqual(got[-1]["kind"], "final")
+        self.assertEqual(l.phrases.qsize(), 2)  # the routine hears it either way
+
+    def test_clip_is_playable_wav_in_pieces(self):
+        import base64, io, wave
+        got = []
+        l = listenmod.KeywordListener("/nonexistent", on_event=got.append)
+        pcm = b"\x01\x00" * 16000 * 3
+        l._send_clip(pcm)
+        deadline = time.time() + 5
+        while time.time() < deadline and not (got and len(got) == got[0]["parts"]):
+            time.sleep(0.05)
+        self.assertGreater(len(got), 1)
+        data = base64.b64decode("".join(p["data"] for p in sorted(got, key=lambda p: p["part"])))
+        with wave.open(io.BytesIO(data)) as w:
+            self.assertEqual((w.getframerate(), w.getnframes()), (16000, 48000))
+
+    def test_highpass_removes_hum_keeps_speech(self):
+        import numpy as np
+        from scipy.signal import lfilter
+        b, a = listenmod.highpass_coeffs(48000)
+        t = np.arange(48000) / 48000
+        hum = lfilter(b, a, np.sin(2 * np.pi * 30 * t))
+        voice = lfilter(b, a, np.sin(2 * np.pi * 1000 * t))
+        self.assertLess(np.abs(hum[4800:]).max(), 0.35)
+        self.assertGreater(np.abs(voice[4800:]).max(), 0.95)
 
 
 if __name__ == "__main__":
