@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ConfirmMode,
   GestureDefs,
+  HearEntry,
+  MicHw,
+  MicLevel,
   Supply,
   JunoFace,
   JunoLogEntry,
@@ -47,6 +50,23 @@ function savePersisted(p: Persisted) {
   }
 }
 
+export interface MicInfo {
+  mode: string;
+  detail: string;
+  level: number | null;
+  last: string;
+  missing: string[];
+  device: string;
+  rate: number;
+  gain: number | null;
+  minConf: number | null;
+  highpass: boolean | null;
+  overflows: number;
+  error: string;
+}
+
+const TRANSCRIPT_MAX = 300;
+
 export interface JunoAlert {
   message: string;
   time: string;
@@ -72,7 +92,15 @@ export interface JunoStore {
   lastError: string | null;
   lastSaved: string | null;
   supply: Supply | null;
-  mic: { mode: string; detail: string; level: number | null; last: string; missing: string[] } | null;
+  mic: MicInfo | null;
+  transcript: HearEntry[];
+  partial: { robot: string; open: string };
+  micLevel: MicLevel | null;
+  clipUrl: string | null;
+  clipProgress: number | null; // 0..1 while a recording is arriving
+  micHw: MicHw | null;
+  addHear: (e: Omit<HearEntry, 'id' | 'at'> & { at?: number }) => void;
+  clearTranscript: () => void;
   childName: string;
   volume: number;
   home: boolean;
@@ -123,7 +151,19 @@ export function useJunoStore(): JunoStore {
   const [lastError, setLastError] = useState<string | null>(null);
   const [lastSaved, setLastSaved] = useState<string | null>(null);
   const [supply, setSupply] = useState<Supply | null>(null);
-  const [mic, setMic] = useState<{ mode: string; detail: string; level: number | null; last: string; missing: string[] } | null>(null);
+  const [mic, setMic] = useState<MicInfo | null>(null);
+  const [transcript, setTranscript] = useState<HearEntry[]>([]);
+  const [partial, setPartial] = useState({ robot: '', open: '' });
+  const [micLevel, setMicLevel] = useState<MicLevel | null>(null);
+  const [clipUrl, setClipUrl] = useState<string | null>(null);
+  const [clipProgress, setClipProgress] = useState<number | null>(null);
+  const [micHw, setMicHw] = useState<MicHw | null>(null);
+  const clipParts = useRef<{ id: string; parts: string[] } | null>(null);
+
+  const addHear = useCallback((e: Omit<HearEntry, 'id' | 'at'> & { at?: number }) => {
+    const entry: HearEntry = { ...e, id: newId(), at: e.at ?? Date.now() };
+    setTranscript((prev) => [...prev, entry].slice(-TRANSCRIPT_MAX));
+  }, []);
   const [childName, setChildName] = useState('');
   const [volume, setVolume] = useState(200);
   const [home, setHome] = useState(false);
@@ -191,6 +231,75 @@ export function useJunoStore(): JunoStore {
           level: typeof msg.level === 'number' ? msg.level : null,
           last: String(msg.last || ''),
           missing: Array.isArray(msg.missing) ? msg.missing.map(String) : [],
+          device: String(msg.device || ''),
+          rate: typeof msg.rate === 'number' ? msg.rate : 0,
+          gain: typeof msg.gain === 'number' ? msg.gain : null,
+          minConf: typeof msg.min_conf === 'number' ? msg.min_conf : null,
+          highpass: typeof msg.highpass === 'boolean' ? msg.highpass : null,
+          overflows: typeof msg.overflows === 'number' ? msg.overflows : 0,
+          error: String(msg.error || ''),
+        });
+        break;
+      case 'hear': {
+        const kind = String(msg.kind || '');
+        const text = String(msg.text || '');
+        if (kind === 'partial') {
+          setPartial((p) => ({ ...p, robot: text }));
+        } else if (kind === 'open_partial') {
+          setPartial((p) => ({ ...p, open: text }));
+        } else if (kind === 'remote') {
+          // the laptop already shows its own words; nothing to add
+        } else {
+          if (kind === 'final' || kind === 'instant' || kind === 'rejected' || kind === 'unk') {
+            setPartial((p) => ({ ...p, robot: '' }));
+          } else if (kind === 'open') {
+            setPartial((p) => ({ ...p, open: '' }));
+          }
+          addHear({
+            src: String(msg.src || 'robot'),
+            kind: kind as HearEntry['kind'],
+            text,
+            words: Array.isArray(msg.words) ? msg.words : undefined,
+            minConf: typeof msg.min_conf === 'number' ? msg.min_conf : undefined,
+          });
+        }
+        break;
+      }
+      case 'mic_level':
+        setMicLevel({
+          level: Number(msg.level) || 0,
+          raw: Number(msg.raw) || 0,
+          gain: Number(msg.gain) || 1,
+          clip: !!msg.clip,
+          muted: !!msg.muted,
+          overflows: Number(msg.overflows) || 0,
+          at: Date.now(),
+        });
+        break;
+      case 'mic_clip': {
+        const id = String(msg.id || '');
+        const total = Number(msg.parts) || 1;
+        const part = Number(msg.part) || 0;
+        if (!clipParts.current || clipParts.current.id !== id) {
+          clipParts.current = { id, parts: new Array(total).fill('') };
+        }
+        clipParts.current.parts[part] = String(msg.data || '');
+        const have = clipParts.current.parts.filter(Boolean).length;
+        if (have >= total) {
+          setClipUrl(`data:audio/wav;base64,${clipParts.current.parts.join('')}`);
+          setClipProgress(null);
+          clipParts.current = null;
+        } else {
+          setClipProgress(have / total);
+        }
+        break;
+      }
+      case 'mic_hw':
+        setMicHw({
+          ok: !!msg.ok,
+          card: msg.card ?? null,
+          controls: Array.isArray(msg.controls) ? msg.controls : [],
+          message: msg.message ? String(msg.message) : undefined,
         });
         break;
       case 'alert':
@@ -230,7 +339,7 @@ export function useJunoStore(): JunoStore {
       default:
         break;
     }
-  }, []);
+  }, [addHear]);
 
   // Follow the daemon's own lifecycle messages so the console never shows Juno
   // as running when the robot didn't actually start it (or it has ended).
@@ -296,6 +405,17 @@ export function useJunoStore(): JunoStore {
     lastSaved,
     supply,
     mic,
+    transcript,
+    partial,
+    micLevel,
+    clipUrl,
+    clipProgress,
+    micHw,
+    addHear,
+    clearTranscript: () => {
+      setTranscript([]);
+      setPartial({ robot: '', open: '' });
+    },
     childName,
     volume,
     home,

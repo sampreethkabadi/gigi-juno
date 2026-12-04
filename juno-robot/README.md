@@ -42,6 +42,18 @@ His updater rewrites `daemon.py` with his version, which removes the Juno bridge
 ## Build the bundle (laptop, from the repo root)
 
 ```bash
-tar czf juno-robot.tar.gz juno-robot/install.sh juno-robot/daemon_juno.patch juno-robot/README.md \
-    -C src/gigi/activities juno/juno.py juno/__init__.py --transform 's,^juno/,juno-robot/juno/,'
+tar czf juno-robot.tar.gz --exclude='__pycache__' --transform 's,^juno/,juno-robot/juno/,' \
+    juno-robot/install.sh juno-robot/daemon_juno.patch juno-robot/README.md \
+    -C src/gigi/activities juno/juno.py juno/__init__.py juno/common
 ```
+
+## Quick update (only Juno's Python files changed)
+
+When a change touches only `juno.py` or `common/*.py` (for example the Live Mic tab), there's no need to reinstall or reboot. With the Bluetooth SSH tunnel open:
+
+```bash
+scp -P 2222 src/gigi/activities/juno/juno.py orangepi@127.0.0.1:/home/orangepi/Code/gigi/src/gigi/activities/juno/
+scp -P 2222 src/gigi/activities/juno/common/*.py orangepi@127.0.0.1:/home/orangepi/Code/gigi/src/gigi/activities/juno/common/
+```
+
+Then press Stop Juno and Start Juno on the website. Juno loads the new files when it starts.
