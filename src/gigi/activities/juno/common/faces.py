@@ -42,7 +42,9 @@ PALETTES: Dict[str, Dict[str, Tuple[int, int, int]]] = {
 
 # Eye openness per blink frame (1..7) and pupil offsets for looking.
 BLINK = {1: 1.0, 2: 0.7, 3: 0.35, 4: 0.06, 5: 0.35, 6: 0.7, 7: 1.0}
-LOOK = {10: (28, 0), 11: (36, 0), 12: (-28, 0), 13: (-36, 0), 14: (0, -24), 15: (0, 14)}
+# Frames 10/12 are the halfway point of a glance, 11/13 the full glance.
+LOOK = {10: (38, 0), 11: (72, 0), 12: (-38, 0), 13: (-72, 0), 14: (0, -34), 15: (0, 18)}
+FACE_VERSION = "2"  # bump when the drawings change so robots redraw their frames
 # Mouth shape per frame: talk 1..4, smile 8..9, everything else closed.
 MOUTH = {1: "closed", 2: "small", 3: "medium", 4: "wide", 8: "smile", 9: "smile_big"}
 
@@ -117,8 +119,11 @@ def _draw_eyes(d, p, openness: float, look: Tuple[int, int]) -> None:
         ry = EYE_RY * openness
         _ellipse(d, ex, ey, EYE_RX, ry, p["eye"])
         if openness > 0.5:
-            _ellipse(d, ex - 20, ey - ry * 0.4, 18, 18, (255, 255, 255))
-            _ellipse(d, ex + 18, ey + ry * 0.3, 8, 8, (255, 255, 255))
+            # Shines are reflections of the room light, so they lag behind the
+            # eye a little; that makes the direction of a glance easy to read.
+            hx, hy = -lx * 0.35, -ly * 0.35
+            _ellipse(d, ex - 20 + hx, ey - ry * 0.4 + hy, 18, 18, (255, 255, 255))
+            _ellipse(d, ex + 18 + hx, ey + ry * 0.3 + hy, 8, 8, (255, 255, 255))
 
 
 def _draw_mouth(d, p, shape: str) -> None:
@@ -163,6 +168,12 @@ def ensure_faces(face_dir: Path, force: bool = False) -> list[str]:
     """Write any missing frames into Gigi's face folder. Returns files written."""
     face_dir = Path(face_dir)
     face_dir.mkdir(parents=True, exist_ok=True)
+    stamp = face_dir / "juno_faces.version"
+    try:
+        if stamp.read_text().strip() != FACE_VERSION:
+            force = True
+    except OSError:
+        force = True  # first start, or frames from before versioning
     written = []
     for animal in ANIMALS:
         for frame in range(1, 16):
@@ -170,6 +181,10 @@ def ensure_faces(face_dir: Path, force: bool = False) -> list[str]:
             if force or not path.exists():
                 draw_frame(animal, frame).save(path)
                 written.append(path.name)
+    try:
+        stamp.write_text(FACE_VERSION)
+    except OSError:
+        pass
     return written
 
 

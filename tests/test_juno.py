@@ -1045,3 +1045,60 @@ class TestVolume(unittest.TestCase):
         self.assertEqual([e for e in events if e["type"] == "config"][-1]["volume"], 300)
         brain.handle_command({"action": "set", "volume": True})  # not a number
         self.assertEqual(store.config["volume"], 300)
+
+
+idlemod = _load("juno_idle", "src/gigi/activities/juno/common/idle.py")
+
+
+class TestIdleEyes(unittest.TestCase):
+    def run_for(self, seconds, seed=1, step=0.02):
+        import random
+        eyes = idlemod.IdleEyes(0.0, random.Random(seed))
+        out, t = [], 0.0
+        while t < seconds:
+            out.append((t, eyes.frame(t)))
+            t += step
+        return out
+
+    def test_blinks_and_glances_at_a_natural_rate(self):
+        frames = self.run_for(120)
+        blinks = sum(1 for (_, a), (_, b) in zip(frames, frames[1:]) if b == ("blink", 0) and a[0] != "blink")
+        looks = sum(1 for (_, a), (_, b) in zip(frames, frames[1:]) if b[0].startswith("look") and not a[0].startswith("look"))
+        self.assertTrue(18 <= blinks <= 60, blinks)   # about every 2-5 s
+        self.assertTrue(10 <= looks <= 35, looks)     # about every 4-9 s
+        idle_share = sum(1 for _, f in frames if f == ("idle", 0)) / len(frames)
+        self.assertGreater(idle_share, 0.55)          # mostly calm, looking at the child
+
+    def test_blink_is_quick_and_complete(self):
+        frames = self.run_for(60)
+        runs, cur = [], []
+        for _, f in frames:
+            if f[0] == "blink":
+                cur.append(f[1])
+            elif cur:
+                runs.append(cur)
+                cur = []
+        self.assertTrue(runs)
+        for r in runs:
+            self.assertLessEqual(len(r) * 0.02, 0.4)
+            self.assertIn(3, r)  # eyes actually close (frame 4 of 7)
+
+    def test_no_blink_in_the_middle_of_a_glance(self):
+        frames = self.run_for(120, seed=7)
+        for (_, a), (_, b) in zip(frames, frames[1:]):
+            if a[0] in ("look_left", "look_right") and b[0] == "blink":
+                self.assertEqual(a[1], 0)  # came back through the halfway frame
+
+    def test_frame_rate_does_not_change_the_plan(self):
+        fast = dict((round(t, 2), f) for t, f in self.run_for(30, seed=3, step=0.01))
+        slow = self.run_for(30, seed=3, step=0.1)
+        same = sum(1 for t, f in slow if fast.get(round(t, 2)) == f)
+        self.assertGreater(same / len(slow), 0.95)
+
+    def test_faces_redraw_when_drawings_change(self):
+        faces = _load("juno_faces3", "src/gigi/activities/juno/common/faces.py")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(len(faces.ensure_faces(Path(d))), 45)
+            self.assertEqual(faces.ensure_faces(Path(d)), [])
+            (Path(d) / "juno_faces.version").write_text("1")  # frames from an older design
+            self.assertEqual(len(faces.ensure_faces(Path(d))), 45)

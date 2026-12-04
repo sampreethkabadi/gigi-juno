@@ -980,6 +980,9 @@ class GigiAdapter:
         self.face_animal = face
         self._picker_img = None
         self._last_photo_frame = None
+        self.idle_eyes_on = True
+        self._eyes = None
+        self._eyes_last = None
         self.gigi = Character(character_name=f"juno_{face}", activity="juno")
         self.gigi.show_camera_feed = False
         # Privacy (design plan 3.7): Juno only needs presence, never identity.
@@ -1023,6 +1026,7 @@ class GigiAdapter:
         self._speech = (time.monotonic(), float("inf"))
         if self.listener:
             self.listener.mute(True)  # never hear itself
+        self._eyes_last = None  # eyes start fresh (open, centred) after each sentence
         try:
             self.gigi.run_character(viseme_data={"text": text, "file": None}, movement_data=gesture)
         finally:
@@ -1072,6 +1076,7 @@ class GigiAdapter:
             f.initialize_character(save=True)
             self.face_animal = face
             f.display_image_file(None)  # redraw now with the new face
+            self._eyes_last = None
             self.gigi._cv_wait(0.2)
         except Exception as e:
             print(f"[Juno] Face swap failed ({e}); it will apply on next start.", flush=True)
@@ -1111,9 +1116,10 @@ class GigiAdapter:
             # Keep the face animating while we wait for a word.
             end = time.monotonic() + seconds
             while time.monotonic() < end:
-                phrase = self.listener.get(min(0.25, max(0.0, end - time.monotonic())))
+                phrase = self.listener.get(min(0.04, max(0.0, end - time.monotonic())))
                 if phrase:
                     return phrase
+                self._eyes_tick()
                 self.gigi._cv_wait(0.01)
             return ""
         h = getattr(self.gigi, "hearing", None)
@@ -1157,6 +1163,7 @@ class GigiAdapter:
         f = self.gigi.face
         f.overlay_text = None
         f.display_image_file(None)  # back to the animated face
+        self._eyes_last = None
         self.gigi._cv_wait(0.01)
 
     def picker(self, on: bool) -> None:
@@ -1293,8 +1300,39 @@ class GigiAdapter:
                 self._stop_camera()
 
     def idle(self, seconds: float) -> str:
-        self.gigi._cv_wait(seconds)
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self._eyes_tick()
+            self.gigi._cv_wait(min(0.04, max(0.0, end - time.monotonic())))
         return ""
+
+    # ---- lifelike eyes while waiting (blinks + glances) ----
+    def _eyes_tick(self) -> None:
+        """Show the right eye frame for this moment. Cheap when nothing changes."""
+        f = getattr(self.gigi, "face", None)
+        if f is None or not getattr(f, "show_face", True) or not self.idle_eyes_on:
+            self._eyes_last = None
+            return
+        now = time.monotonic()
+        if self._eyes is None or self._eyes_last is None:
+            from gigi.activities.juno.common.idle import IdleEyes
+            self._eyes = IdleEyes(now)
+        expr, i = self._eyes.frame(now)
+        try:
+            frames = f.character["images"]["Eyes"].get(expr) or {}
+            keys = sorted(frames, key=lambda k: int(k) if str(k).isdigit() else 0)
+            if not keys:
+                expr, keys = "idle", ["1"]
+            want = (expr, keys[min(i, len(keys) - 1)])
+            if want == self._eyes_last:
+                return
+            img = f.set_face({"Eyes": want, "Mouth": ("idle", "1"), "Nose": ("idle", "1")})
+            if img is not None:
+                f.display_face(img)
+            self._eyes_last = want
+        except Exception as e:  # never let decoration break the routine
+            print(f"[Juno] Idle eyes off ({e})", flush=True)
+            self.idle_eyes_on = False
 
     def close(self) -> None:
         g = self.gigi
