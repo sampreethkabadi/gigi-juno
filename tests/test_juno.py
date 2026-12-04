@@ -1102,3 +1102,42 @@ class TestIdleEyes(unittest.TestCase):
             self.assertEqual(faces.ensure_faces(Path(d)), [])
             (Path(d) / "juno_faces.version").write_text("1")  # frames from an older design
             self.assertEqual(len(faces.ensure_faces(Path(d))), 45)
+
+    def test_adapter_draws_only_when_the_eyes_change(self):
+        class Face:
+            show_face = True
+            character = {"images": {"Eyes": {"idle": {"1": 0}, "blink": {str(i): 0 for i in range(1, 8)},
+                                             "look_left": {"12": 0, "13": 0}, "look_right": {"10": 0, "11": 0},
+                                             "look_up": {"14": 0}, "look_down": {"15": 0}}}}
+
+            def __init__(self):
+                self.shown = []
+
+            def set_face(self, parts):
+                return parts["Eyes"]
+
+            def display_face(self, img):
+                self.shown.append(img)
+
+        sys.modules.setdefault("gigi.activities.juno.common.idle", idlemod)
+        a = juno.GigiAdapter.__new__(juno.GigiAdapter)
+        a.gigi = type("G", (), {"face": Face()})()
+        a.idle_eyes_on, a._eyes, a._eyes_last = True, None, None
+        from unittest import mock
+        t = [1000.0]
+        with mock.patch.object(juno.time, "monotonic", lambda: t[0]):
+            for _ in range(3000):  # 60 s of ticks
+                a._eyes_tick()
+                t[0] += 0.02
+            shown = a.gigi.face.shown
+            self.assertEqual(shown[0], ("idle", "1"))
+            self.assertIn(("blink", "4"), shown)  # eyes fully closed mid-blink
+            self.assertTrue(any(e[0].startswith("look") for e in shown))
+            self.assertTrue(all(x != y for x, y in zip(shown, shown[1:])))  # redraw only on change
+            self.assertLess(len(shown), 3000 * 0.4)
+            n = len(shown)
+            a.gigi.face.show_face = False  # picker / celebration on screen: hands off
+            for _ in range(200):
+                a._eyes_tick()
+                t[0] += 0.02
+            self.assertEqual(len(shown), n)
