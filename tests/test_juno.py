@@ -10,6 +10,7 @@ import queue
 import socket
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -978,12 +979,43 @@ class TestLiveMic(unittest.TestCase):
         pcm = b"\x01\x00" * 16000 * 3
         l._send_clip(pcm)
         deadline = time.time() + 5
+        deadline += 10  # pieces are paced so routine messages get through
         while time.time() < deadline and not (got and len(got) == got[0]["parts"]):
             time.sleep(0.05)
         self.assertGreater(len(got), 1)
         data = base64.b64decode("".join(p["data"] for p in sorted(got, key=lambda p: p["part"])))
         with wave.open(io.BytesIO(data)) as w:
-            self.assertEqual((w.getframerate(), w.getnframes()), (16000, 48000))
+            self.assertEqual((w.getframerate(), w.getnframes()), (8000, 24000))  # 3 s at 8 kHz
+
+    def test_slow_bluetooth_never_blocks_juno(self):
+        # The daemon forwards each line over Bluetooth; if that stalls, Juno must not.
+        gate = threading.Event()
+        written = []
+
+        def stuck_write(event):
+            gate.wait(5)
+            written.append(event)
+
+        w = juno.EventWriter(stuck_write)
+        t = time.monotonic()
+        w({"type": "state", "state": "greet"})
+        for i in range(200):
+            w({"type": "mic_level", "level": i / 200})
+            w({"type": "hear", "kind": "partial", "text": "n"})
+        w({"type": "hear", "kind": "final", "text": "done"})
+        w({"type": "log", "result": "confirmed"})
+        self.assertLess(time.monotonic() - t, 0.5)  # callers never waited
+        gate.set()
+        w.flush()
+        types = [(e["type"], e.get("kind")) for e in written]
+        self.assertIn(("hear", "final"), types)      # words Juno acted on are never dropped
+        self.assertIn(("log", None), types)          # nor routine events
+        self.assertLessEqual(sum(1 for e in written if e["type"] == "mic_level"), juno.EventWriter.LIVE_MAX)
+        self.assertGreater(w.dropped, 300)
+
+    def test_all_words_starts_off(self):
+        l = listenmod.KeywordListener("/nonexistent")
+        self.assertFalse(l.all_words)
 
     def test_highpass_removes_hum_keeps_speech(self):
         import numpy as np

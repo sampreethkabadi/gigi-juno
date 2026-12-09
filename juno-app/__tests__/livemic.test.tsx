@@ -100,7 +100,7 @@ describe('LiveMicView', () => {
     act(() => {
       store!.handleEvent({ status: 'juno_event', type: 'state', state: 'waiting_window' });
     });
-    expect(sent).toContainEqual({ command: 'juno', action: 'transcript', on: true });
+    expect(sent).toContainEqual({ command: 'juno', action: 'transcript', on: true, all_words: false }); // heavy recognizer starts off
     act(() => {
       r.update(<Host show={false} />);
     });
