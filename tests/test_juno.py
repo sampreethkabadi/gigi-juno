@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -899,6 +900,34 @@ class TestControlChannel(unittest.TestCase):
         msg = q.get(timeout=2)
         self.assertIsInstance(msg.pop("_rx"), float)  # arrival time, for the laptop-mic echo guard
         self.assertEqual(msg, {"action": "input", "word": "done"})
+
+
+class TestEyesVsMic(unittest.TestCase):
+    """Blinking eyes must never cost the mic words."""
+
+    def _adapter(self):
+        a = juno.GigiAdapter.__new__(juno.GigiAdapter)
+        a.eyes_while_listening, a._eye_drops, a.emit = True, [], lambda e: None
+        a.listener = types.SimpleNamespace(notice="")
+        return a
+
+    def test_eyes_pause_while_listening_after_repeated_drops(self):
+        a = self._adapter()
+        a._check_eye_cost(1)
+        a._check_eye_cost(1)
+        self.assertTrue(a.eyes_while_listening)  # a couple of blips: keep blinking
+        a._check_eye_cost(1)
+        self.assertFalse(a.eyes_while_listening)
+        self.assertIn("Paused the blinking eyes", a.listener.notice)
+
+    def test_old_drops_are_forgotten(self):
+        a = self._adapter()
+        a._eye_drops = [time.monotonic() - 60] * 5
+        a._check_eye_cost(1)
+        self.assertTrue(a.eyes_while_listening)
+
+    def test_mic_has_a_safety_buffer(self):
+        self.assertGreaterEqual(listenmod.STREAM_BUFFER_S, 0.5)
 
 
 class TestLiveMic(unittest.TestCase):

@@ -67,6 +67,7 @@ def lowpass_taps(step: int, n: int = 63):
 
 MODEL_DIR_NAMES = ("vosk-model-small-en-us-0.15", "vosk-model-small-en-us", "vosk-model-en-us-0.22-lgraph")
 TARGET_RATE = 16000
+STREAM_BUFFER_S = 1.0  # seconds of mic audio the sound system holds if we fall behind
 MUTE_TAIL_S = 0.8  # keep ignoring audio this long after Juno stops speaking (room echo)
 
 # Live Mic tab on the website. Live events are only sent while the website asks
@@ -368,8 +369,10 @@ class KeywordListener:
             step = max(1, round(native / TARGET_RATE))
             rate = TARGET_RATE * step  # e.g. 48000 -> keep every 3rd sample after averaging
             self.rate = rate
+            # latency: PortAudio keeps this much audio waiting for us, so a short hiccup
+            # elsewhere on the robot (drawing the face, loading speech) no longer loses words.
             stream = sd.InputStream(device=self.mic_index, channels=1, samplerate=rate, dtype="float32",
-                                    blocksize=int(rate * 0.1))
+                                    blocksize=int(rate * 0.1), latency=STREAM_BUFFER_S)
             stream.start()
         except Exception as e:
             self.error = f"microphone/Vosk start failed: {e}"
