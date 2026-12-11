@@ -61,6 +61,8 @@ TIMINGS = {
     "real": {"choose": 30, "later": 300, "confirm": 600, "silent": 600},
 }
 LISTEN_CHUNK = 5.0  # fallback listening window; the always-on listener uses 1 s
+EYE_DROP_LIMIT = 3       # dropped-audio events while drawing eyes...
+EYE_DROP_WINDOW_S = 30.0 # ...within this time pause the eyes while listening
 MUTE_TAIL_S = 0.8        # same as common/listener.py: ignore echo this long after Juno speaks
 LIVE_KEEPALIVE_S = 45.0  # same as common/listener.py: Live Mic tab keepalive
 
@@ -1057,6 +1059,8 @@ class GigiAdapter:
         self._picker_img = None
         self._last_photo_frame = None
         self.idle_eyes_on = True
+        self.eyes_while_listening = True  # switched off automatically if it costs audio
+        self._eye_drops: list = []
         self._eyes = None
         self._eyes_last = None
         self.gigi = Character(character_name=f"juno_{face}", activity="juno")
@@ -1193,13 +1197,19 @@ class GigiAdapter:
 
     def listen(self, seconds: float) -> str:
         if self._keywords_ok():
-            # Keep the face animating while we wait for a word.
+            # Keep the face animating while we wait for a word, unless drawing it
+            # makes the robot fall behind on audio (then the eyes rest while listening).
             end = time.monotonic() + seconds
+            L = self.listener
+            seen = L.overflows
             while time.monotonic() < end:
-                phrase = self.listener.get(min(0.04, max(0.0, end - time.monotonic())))
+                phrase = L.get(min(0.04, max(0.0, end - time.monotonic())))
                 if phrase:
                     return phrase
-                self._eyes_tick()
+                if self.eyes_while_listening:
+                    self._check_eye_cost(L.overflows - seen)
+                    self._eyes_tick()
+                seen = L.overflows
                 self.gigi._cv_wait(0.01)
             return ""
         h = getattr(self.gigi, "hearing", None)
@@ -1385,6 +1395,21 @@ class GigiAdapter:
             self._eyes_tick()
             self.gigi._cv_wait(min(0.04, max(0.0, end - time.monotonic())))
         return ""
+
+    def _check_eye_cost(self, new_drops: int) -> None:
+        """Turn off eye animation during listening if it keeps costing audio."""
+        now = time.monotonic()
+        if new_drops <= 0:
+            return
+        self._eye_drops = [t for t in self._eye_drops if now - t < EYE_DROP_WINDOW_S] + [now] * new_drops
+        if len(self._eye_drops) >= EYE_DROP_LIMIT:
+            self.eyes_while_listening = False
+            msg = ("Paused the blinking eyes while Juno listens: the robot was dropping audio. "
+                   "They still blink between questions.")
+            print(f"[Juno] {msg}", flush=True)
+            if self.listener:
+                self.listener.notice = msg
+            self.emit({"type": "mic_notice", "message": msg})
 
     # ---- lifelike eyes while waiting (blinks + glances) ----
     def _eyes_tick(self) -> None:
